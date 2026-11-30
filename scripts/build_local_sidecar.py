@@ -49,6 +49,30 @@ def run():
     print("Building Sonic real-time speed DSP...")
     subprocess.check_call([venv_python, os.path.join("scripts", "build_sonic_dsp.py")])
 
+    model_dir = os.path.join("sidecar", "model")
+    config_file = os.path.join(model_dir, "config.json")
+    weights_file = os.path.join(model_dir, "kokoro-v1_0.pth")
+    if not (os.path.isfile(config_file) and os.path.isfile(weights_file)):
+        print("Downloading offline Kokoro model weights and voices into sidecar/model...")
+        subprocess.check_call([
+            venv_python,
+            "-c",
+            (
+                "from huggingface_hub import snapshot_download; "
+                "snapshot_download("
+                "repo_id='hexgrad/Kokoro-82M', "
+                "local_dir='sidecar/model', "
+                "allow_patterns=['config.json', 'kokoro-v1_0.pth', 'voices/*.pt']"
+                ")"
+            ),
+        ])
+
+    # Remove huggingface_hub download metadata cache inside sidecar/model so
+    # PyInstaller only bundles the actual model weights and voice tensors.
+    hf_local_cache = os.path.join(model_dir, ".cache")
+    if os.path.isdir(hf_local_cache):
+        shutil.rmtree(hf_local_cache, ignore_errors=True)
+
     # 4. Build with PyInstaller
     print("Building sidecar executable...")
     # We use --onefile and --name kokoro

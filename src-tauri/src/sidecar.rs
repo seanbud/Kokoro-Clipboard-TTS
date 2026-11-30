@@ -197,10 +197,16 @@ impl SidecarManager {
             println!("[Kokoro] Venv Python: {:?}", python_path);
 
             if !python_path.exists() {
-                return Err(format!(
+                let msg = format!(
                     "Python venv not found. Tried looking in {:?} and path {:?}",
                     project_root, python_path
-                ));
+                );
+                if let Ok(mut guard) = log_file_arc.lock() {
+                    if let Some(f) = guard.as_mut() {
+                        let _ = writeln!(f, "[SIDECAR SPAWN ERROR] {}", msg);
+                    }
+                }
+                return Err(msg);
             }
 
             let cmd = app
@@ -208,8 +214,15 @@ impl SidecarManager {
                 .command(python_path.to_string_lossy().to_string())
                 .args([script_path.to_string_lossy().to_string()]);
 
-            cmd.spawn()
-                .map_err(|e| format!("Failed to spawn python source: {e}"))?
+            cmd.spawn().map_err(|e| {
+                let msg = format!("Failed to spawn python source: {e}");
+                if let Ok(mut guard) = log_file_arc.lock() {
+                    if let Some(f) = guard.as_mut() {
+                        let _ = writeln!(f, "[SIDECAR SPAWN ERROR] {}", msg);
+                    }
+                }
+                msg
+            })?
         } else {
             println!("[Kokoro] RELEASE MODE: Spawning bundled sidecar binary...");
             let sidecar = app

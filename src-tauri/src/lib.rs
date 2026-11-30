@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, Submenu},
     tray::TrayIcon,
     AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
 };
@@ -53,6 +53,7 @@ async fn send_to_tts(
     volume: f32,
     request_id: String,
     segments: serde_json::Value,
+    lang_code: Option<String>,
 ) -> Result<String, String> {
     let client = reqwest::Client::new();
     let payload = serde_json::json!({
@@ -62,6 +63,7 @@ async fn send_to_tts(
         "volume": volume,
         "request_id": request_id,
         "segments": segments,
+        "lang_code": lang_code,
     });
 
     let res = client
@@ -248,30 +250,96 @@ fn configure_reader_window(_app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let read_clipboard_item =
-        MenuItem::with_id(app, "read_clipboard", "Read Clipboard", true, None::<&str>)?;
-    let settings_item = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
-    let updates_item = MenuItem::with_id(
-        app,
-        "check_updates",
-        "Check for Updates",
-        true,
-        None::<&str>,
-    )?;
-    let tutorial_item = MenuItem::with_id(app, "tutorial", "Tutorial", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
+fn build_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let is_pt = language.eq_ignore_ascii_case("pt-br") || language.eq_ignore_ascii_case("pt");
 
-    let menu = Menu::with_items(
+    let read_label = if is_pt {
+        "Ler Área de Transferência"
+    } else {
+        "Read Clipboard"
+    };
+    let settings_label = if is_pt {
+        "Configurações"
+    } else {
+        "Settings"
+    };
+    let language_menu_label = if is_pt {
+        "Idioma / Language"
+    } else {
+        "Language / Idioma"
+    };
+    let lang_pt_label = if is_pt {
+        "✓ Português (Brasil)"
+    } else {
+        "Português (Brasil)"
+    };
+    let lang_en_label = if !is_pt { "✓ English" } else { "English" };
+    let updates_label = if is_pt {
+        "Verificar Atualizações"
+    } else {
+        "Check for Updates"
+    };
+    let tutorial_label = "Tutorial";
+    let quit_label = if is_pt { "Sair" } else { "Exit" };
+
+    let read_clipboard_item =
+        MenuItem::with_id(app, "read_clipboard", read_label, true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, "settings", settings_label, true, None::<&str>)?;
+    let lang_pt_item = MenuItem::with_id(app, "lang_pt_br", lang_pt_label, true, None::<&str>)?;
+    let lang_en_item = MenuItem::with_id(app, "lang_en", lang_en_label, true, None::<&str>)?;
+    let language_submenu = Submenu::with_items(
+        app,
+        language_menu_label,
+        true,
+        &[&lang_pt_item, &lang_en_item],
+    )?;
+    let updates_item =
+        MenuItem::with_id(app, "check_updates", updates_label, true, None::<&str>)?;
+    let tutorial_item = MenuItem::with_id(app, "tutorial", tutorial_label, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
+
+    Menu::with_items(
         app,
         &[
             &read_clipboard_item,
             &settings_item,
+            &language_submenu,
             &updates_item,
             &tutorial_item,
             &quit_item,
         ],
-    )?;
+    )
+}
+
+#[tauri::command]
+async fn set_app_language(app: AppHandle, language: String) -> Result<(), String> {
+    if let Some(state) = app.try_state::<AppState>() {
+        let tray_guard = state.tray.lock().unwrap();
+        if let Some(tray) = tray_guard.as_ref() {
+            let menu = build_tray_menu(&app, &language).map_err(|e| e.to_string())?;
+            tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+        }
+    }
+    let is_pt = language.eq_ignore_ascii_case("pt-br") || language.eq_ignore_ascii_case("pt");
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.set_title(if is_pt {
+            "Kokoro TTS — Configurações"
+        } else {
+            "Kokoro TTS — Settings"
+        });
+    }
+    if let Some(win) = app.get_webview_window("tutorial") {
+        let _ = win.set_title(if is_pt {
+            "Bem-vindo ao Kokoro TTS"
+        } else {
+            "Welcome to Kokoro TTS"
+        });
+    }
+    Ok(())
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = build_tray_menu(app, "en")?;
 
     let tray_builder = tauri::tray::TrayIconBuilder::with_id("main-tray")
         .icon(app.default_window_icon().unwrap().clone())
@@ -304,6 +372,36 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         .center()
                         .build();
                 }
+            }
+            "lang_pt_br" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(tray_guard) = state.tray.lock() {
+                        if let Some(tray) = tray_guard.as_ref() {
+                            if let Ok(menu) = build_tray_menu(app, "pt-BR") {
+                                let _ = tray.set_menu(Some(menu));
+                            }
+                        }
+                    }
+                }
+                let _ = app.emit(
+                    "tray-language-selected",
+                    serde_json::json!({ "language": "pt-BR" }),
+                );
+            }
+            "lang_en" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(tray_guard) = state.tray.lock() {
+                        if let Some(tray) = tray_guard.as_ref() {
+                            if let Ok(menu) = build_tray_menu(app, "en") {
+                                let _ = tray.set_menu(Some(menu));
+                            }
+                        }
+                    }
+                }
+                let _ = app.emit(
+                    "tray-language-selected",
+                    serde_json::json!({ "language": "en" }),
+                );
             }
             "check_updates" => {
                 if let Some(win) = app.get_webview_window("settings") {
@@ -427,6 +525,7 @@ pub fn run() {
             get_sidecar_status,
             get_sidecar_log_path,
             start_sidecar,
+            set_app_language,
         ])
         .setup(|app| {
             // ── Show splash window IMMEDIATELY ──

@@ -10,14 +10,14 @@ try:
     from .tts_protocol import encode_tts_event, normalize_synthesis_segments
     from .audio_playback import AudioChunk, play_queued_audio
     from .playback_session import PlaybackSessionController
-    from .pipeline_loader import create_offline_pipeline
+    from .pipeline_loader import create_offline_model, create_offline_pipeline, resolve_lang_code
     from .sonic_speed import SonicSpeedProcessor
 except ImportError:
     # Script/PyInstaller execution places the sidecar directory on sys.path.
     from tts_protocol import encode_tts_event, normalize_synthesis_segments
     from audio_playback import AudioChunk, play_queued_audio
     from playback_session import PlaybackSessionController
-    from pipeline_loader import create_offline_pipeline
+    from pipeline_loader import create_offline_model, create_offline_pipeline, resolve_lang_code
     from sonic_speed import SonicSpeedProcessor
 
 # Make stdout write-through (unbuffered) so every write is flushed to disk
@@ -102,6 +102,8 @@ except Exception:
 
 app = Flask(__name__)
 pipeline = None
+pipelines = {}
+shared_model = None
 pipeline_lock = threading.Lock()
 inference_lock = threading.Lock()
 request_counter = 0
@@ -129,33 +131,85 @@ def validate_control_request(data):
         )
     return session, None
 
-def get_pipeline():
-    global pipeline
-    if pipeline is None:
-        with pipeline_lock:
-            if pipeline is None:
-                print("[Sidecar] Initializing Kokoro Pipeline...")
-                try:
-                    config_path = os.path.join(MODEL_DIR, "config.json")
-                    model_path = os.path.join(MODEL_DIR, "kokoro-v1_0.pth")
-                    if os.path.isfile(config_path) and os.path.isfile(model_path):
-                        print("[Sidecar] Loading bundled model weights.")
-                        repo_id = "hexgrad/Kokoro-82M"
-                        pipeline = create_offline_pipeline(
+def get_pipeline(lang_code="a", voice=None):
+    global pipeline, shared_model
+    target_lang = resolve_lang_code(voice=voice, lang_code=lang_code)
+    cached = pipelines.get(target_lang)
+    if cached is not None:
+        return cached
+
+    with pipeline_lock:
+        cached = pipelines.get(target_lang)
+        if cached is not None:
+            return cached
+
+        print(f"[Sidecar] Initializing Kokoro Pipeline (lang={target_lang})...")
+        try:
+            config_path = os.path.join(MODEL_DIR, "config.json")
+            model_path = os.path.join(MODEL_DIR, "kokoro-v1_0.pth")
+            repo_id = "hexgrad/Kokoro-82M"
+            if os.path.isfile(config_path) and os.path.isfile(model_path):
+                if shared_model is None:
+                    print("[Sidecar] Loading bundled model weights.")
+                    shared_model = create_offline_model(
+                        KModel,
+                        repo_id=repo_id,
+                        config_path=config_path,
+                        model_path=model_path,
+                    )
+                created = create_offline_pipeline(
+                    KModel,
+                    KPipeline,
+                    repo_id=repo_id,
+                    config_path=config_path,
+                    model_path=model_path,
+                    lang_code=target_lang,
+                    model=shared_model,
+                )
+            else:
+                print("[Sidecar] Bundled weights not found; downloading from Hugging Face.")
+                if shared_model is not None:
+                    created = KPipeline(lang_code=target_lang, repo_id=repo_id, model=shared_model)
+                else:
+                    try:
+                        created = KPipeline(lang_code=target_lang, repo_id=repo_id)
+                        shared_model = getattr(created, "model", None)
+                    except OSError:
+                        # Windows without Developer Mode can fail with Errno 22 when opening
+                        # relative symlinks in the default Hugging Face hub cache. Materialize
+                        # real files into MODEL_DIR and load offline.
+                        from huggingface_hub import snapshot_download
+
+                        os.makedirs(MODEL_DIR, exist_ok=True)
+                        snapshot_download(
+                            repo_id=repo_id,
+                            local_dir=MODEL_DIR,
+                            allow_patterns=["config.json", "kokoro-v1_0.pth", "voices/*.pt"],
+                        )
+                        shared_model = create_offline_model(
+                            KModel,
+                            repo_id=repo_id,
+                            config_path=config_path,
+                            model_path=model_path,
+                        )
+                        created = create_offline_pipeline(
                             KModel,
                             KPipeline,
                             repo_id=repo_id,
                             config_path=config_path,
                             model_path=model_path,
+                            lang_code=target_lang,
+                            model=shared_model,
                         )
-                    else:
-                        print("[Sidecar] Bundled weights not found; downloading from Hugging Face.")
-                        pipeline = KPipeline(lang_code='a')
-                    print("[Sidecar] Pipeline initialized successfully.")
-                except Exception as e:
-                    print(f"[Sidecar] CRITICAL: Failed to initialize Pipeline: {e}")
-                    raise e
-    return pipeline
+
+            pipelines[target_lang] = created
+            if target_lang == "a" or pipeline is None:
+                pipeline = created
+            print("[Sidecar] Pipeline initialized successfully.")
+            return created
+        except Exception as e:
+            print(f"[Sidecar] CRITICAL: Failed to initialize Pipeline: {e}")
+            raise e
 
 
 def warm_pipeline():
@@ -212,6 +266,7 @@ def tts():
     request_id = str(data.get("request_id") or uuid.uuid4()).strip()
     speed = float(data.get("speed", 1.0))
     voice = data.get("voice", "am_fenrir")
+    lang_code = resolve_lang_code(voice=voice, lang_code=data.get("lang_code"))
     bundled_voice = os.path.join(MODEL_DIR, "voices", f"{voice}.pt")
     voice_source = bundled_voice if os.path.isfile(bundled_voice) else voice
     volume = float(data.get("volume", 1.0))
@@ -230,11 +285,12 @@ def tts():
         textLength=sum(len(segment["spoken_text"]) for segment in synthesis_segments),
         segmentCount=len(synthesis_segments),
         voice=voice,
+        langCode=lang_code,
         speed=speed,
     )
 
     try:
-        p = get_pipeline()
+        p = get_pipeline(lang_code=lang_code, voice=voice)
     except Exception as e:
         emit_tts_event("error", request_id, message=str(e), stage="engine_initialization")
         session_controller.clear(session)
