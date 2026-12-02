@@ -100,9 +100,9 @@ export default function Tutorial() {
                 <span className="text-sm font-bold text-[#8AB4F8]">2</span>
               </div>
               <div>
-                <p className="text-[19px] text-white/90 font-semibold tracking-tight">{t.step2Title}</p>
+                <p className="text-[19px] text-white/90 font-semibold tracking-tight">{t.step2Title(isMac)}</p>
                 <p className="text-[15px] text-white/30 mt-1 leading-relaxed">
-                  {t.step2BeforeKey}{" "}
+                  {t.step2BeforeKey(isMac)}{" "}
                   <kbd className="px-2.5 py-0.5 rounded-lg bg-white/5 text-white/50 font-mono text-xs border border-white/5 ml-1">
                     {shortcutKey}
                   </kbd>

@@ -217,8 +217,12 @@ export const UI_STRINGS = {
       step1Title: "Find the tray icon",
       step1Description: (isMac: boolean) =>
         `Kokoro lives in your ${isMac ? "menu bar" : "system tray"} at the ${isMac ? "top" : "bottom"}-right.`,
-      step2Title: "Copy & press shortcut",
-      step2BeforeKey: "Copy text to clipboard, then press",
+      step2Title: (isMac: boolean) =>
+        isMac ? "Copy & press shortcut" : "Select & press shortcut",
+      step2BeforeKey: (isMac: boolean) =>
+        isMac
+          ? "Copy text to clipboard, then press"
+          : "Select any text (or copy it) and press",
       step2AfterKey: "or choose Read Clipboard from the tray menu.",
       step3Title: "Control playback",
       step3Description:
@@ -318,8 +322,12 @@ export const UI_STRINGS = {
       step1Title: "Encontre o ícone na bandeja",
       step1Description: (isMac: boolean) =>
         `O Kokoro fica na sua ${isMac ? "barra de menus no canto superior direito" : "bandeja do sistema no canto inferior direito"}.`,
-      step2Title: "Copie e pressione o atalho",
-      step2BeforeKey: "Copie um texto e pressione",
+      step2Title: (isMac: boolean) =>
+        isMac ? "Copie e pressione o atalho" : "Selecione e pressione o atalho",
+      step2BeforeKey: (isMac: boolean) =>
+        isMac
+          ? "Copie um texto e pressione"
+          : "Selecione qualquer texto (ou copie) e pressione",
       step2AfterKey: "ou escolha Ler Área de Transferência no menu da bandeja.",
       step3Title: "Controle a reprodução",
       step3Description:

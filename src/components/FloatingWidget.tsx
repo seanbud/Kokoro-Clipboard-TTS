@@ -50,6 +50,10 @@ const DEFAULT_SPEED_INDEX = 5; // 1.0x
 const FIRST_AUDIO_HISTORY_KEY = "first-audio-history-v2";
 const DEFAULT_BACKEND_ID = "kokoro-pytorch-cpu";
 
+type ShortcutTriggerPayload = {
+  captureSelection?: boolean;
+};
+
 type ReaderSettingsUpdate = {
   skipCodeBlocks?: boolean;
   language?: string;
@@ -326,9 +330,12 @@ export default function FloatingWidget() {
 
   // ── Listen to Hotkey ──
   useEffect(() => {
-    const unlisten = listen("shortcut-triggered", async () => {
+    const unlisten = listen<ShortcutTriggerPayload | null>("shortcut-triggered", async (event) => {
       try {
-        const clipboardPayload = await invoke<ClipboardPayload>("read_clipboard_payload");
+        const captureSelection = event.payload?.captureSelection ?? false;
+        const clipboardPayload = await invoke<ClipboardPayload>("read_clipboard_payload", {
+          captureSelection,
+        });
         const clipboardText = structuredClipboardText(clipboardPayload);
         if (clipboardText && clipboardText.trim()) {
           const store = storeRef.current || await load("settings.json", { defaults: {}, autoSave: true });

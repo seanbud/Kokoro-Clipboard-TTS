@@ -51,7 +51,7 @@ async function applyGlobalShortcut(shortcut: string, enabled: boolean) {
   if (enabled) {
     await register(shortcut, (event) => {
       if (event.state === "Pressed") {
-        void emit("shortcut-triggered");
+        void emit("shortcut-triggered", { captureSelection: true });
       }
     });
   }

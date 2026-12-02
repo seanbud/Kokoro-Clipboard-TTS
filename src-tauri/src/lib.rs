@@ -5,6 +5,7 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
 };
 
+mod selection;
 mod sidecar;
 
 use sidecar::SidecarManager;
@@ -26,18 +27,39 @@ struct ClipboardPayload {
     html: Option<String>,
 }
 
-#[tauri::command]
-async fn read_clipboard_payload() -> Result<ClipboardPayload, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-        let text = clipboard.get_text().ok();
-        let html = clipboard.get().html().ok();
-
-        if text.is_none() && html.is_none() {
-            return Err("The clipboard does not contain readable text".into());
+fn read_clipboard_with_retry() -> Result<ClipboardPayload, String> {
+    let mut last_error = String::new();
+    for attempt in 0..4 {
+        match arboard::Clipboard::new() {
+            Ok(mut clipboard) => {
+                let text = clipboard.get_text().ok();
+                let html = clipboard.get().html().ok();
+                if text.is_some() || html.is_some() {
+                    return Ok(ClipboardPayload { text, html });
+                }
+                last_error = "The clipboard does not contain readable text".into();
+            }
+            Err(error) => {
+                last_error = error.to_string();
+            }
         }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    Err(last_error)
+}
 
-        Ok(ClipboardPayload { text, html })
+#[tauri::command]
+async fn read_clipboard_payload(
+    capture_selection: Option<bool>,
+) -> Result<ClipboardPayload, String> {
+    let should_capture = capture_selection.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if should_capture {
+            let _ = selection::copy_active_selection();
+        }
+        read_clipboard_with_retry()
     })
     .await
     .map_err(|error| format!("Clipboard read task failed: {error}"))?
@@ -258,11 +280,7 @@ fn build_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri:
     } else {
         "Read Clipboard"
     };
-    let settings_label = if is_pt {
-        "Configurações"
-    } else {
-        "Settings"
-    };
+    let settings_label = if is_pt { "Configurações" } else { "Settings" };
     let language_menu_label = if is_pt {
         "Idioma / Language"
     } else {
@@ -293,8 +311,7 @@ fn build_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri:
         true,
         &[&lang_pt_item, &lang_en_item],
     )?;
-    let updates_item =
-        MenuItem::with_id(app, "check_updates", updates_label, true, None::<&str>)?;
+    let updates_item = MenuItem::with_id(app, "check_updates", updates_label, true, None::<&str>)?;
     let tutorial_item = MenuItem::with_id(app, "tutorial", tutorial_label, true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
 
@@ -358,7 +375,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let tray = tray_builder
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "read_clipboard" => {
-                let _ = app.emit("shortcut-triggered", ());
+                let _ = app.emit(
+                    "shortcut-triggered",
+                    serde_json::json!({ "captureSelection": false }),
+                );
             }
             "settings" => {
                 if let Some(win) = app.get_webview_window("settings") {
@@ -551,7 +571,10 @@ pub fn run() {
                 tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(move |_app, _shortcut, event| {
                         if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                            let _ = handle_for_shortcut.emit("shortcut-triggered", ());
+                            let _ = handle_for_shortcut.emit(
+                                "shortcut-triggered",
+                                serde_json::json!({ "captureSelection": true }),
+                            );
                         }
                     })
                     .build(),
