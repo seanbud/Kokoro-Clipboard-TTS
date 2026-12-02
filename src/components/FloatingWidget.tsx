@@ -27,6 +27,16 @@ import {
   type TtsLifecycleEvent,
   type TtsStatus,
 } from "../utils/ttsEvents";
+import {
+  DEFAULT_VOICE_EN,
+  DEFAULT_VOICE_PT_BR,
+  detectSystemAppLanguage,
+  getTranslations,
+  isPortugueseVoice,
+  kokoroLangCodeForVoice,
+  normalizeAppLanguage,
+  type AppLanguage,
+} from "../utils/i18n";
 
 // ─── Speed Notches ───────────────────────────────────────────────────────────
 // Range: 0.5x – 2.0x in 0.1 increments (16 notches).
@@ -40,8 +50,14 @@ const DEFAULT_SPEED_INDEX = 5; // 1.0x
 const FIRST_AUDIO_HISTORY_KEY = "first-audio-history-v2";
 const DEFAULT_BACKEND_ID = "kokoro-pytorch-cpu";
 
+type ShortcutTriggerPayload = {
+  captureSelection?: boolean;
+};
+
 type ReaderSettingsUpdate = {
   skipCodeBlocks?: boolean;
+  language?: string;
+  voice?: string;
 };
 
 // ─── Icons ──────────────────────────────────────────────────────────────────
@@ -82,6 +98,7 @@ const CopyIcon = () => (
 );
 
 export default function FloatingWidget() {
+  const [language, setLanguage] = useState<AppLanguage>(() => detectSystemAppLanguage());
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedIndex, setSpeedIndex] = useState(DEFAULT_SPEED_INDEX);
   const [status, setStatus] = useState<TtsStatus>("Idle");
@@ -99,10 +116,13 @@ export default function FloatingWidget() {
   const firstAudioContextRef = useRef<FirstAudioContext | null>(null);
   const firstAudioHistoryRef = useRef<FirstAudioSample[]>([]);
   const skipCodeBlocksRef = useRef(false);
+  const languageRef = useRef<AppLanguage>(language);
+  const voiceRef = useRef<string>(DEFAULT_VOICE_EN);
   const replaySegmentIdRef = useRef<string | null>(null);
 
   const speed = SPEED_NOTCHES[speedIndex];
   const lastSpeechPlan = useRef<SpeechSegment[]>([]);
+  const t = getTranslations(language).reader;
 
   // ── Dragging ──
   // ── Load persisted speed ──
@@ -119,6 +139,12 @@ export default function FloatingWidget() {
       const saved = await store.get<number>("tts-speed-index");
       const savedFirstAudioHistory = await store.get<FirstAudioSample[]>(FIRST_AUDIO_HISTORY_KEY);
       const savedSkipCodeBlocks = await store.get<boolean>("skip-code-blocks");
+      const savedLang = await store.get<string>("language");
+      const resolvedLang = savedLang ? normalizeAppLanguage(savedLang) : detectSystemAppLanguage();
+      languageRef.current = resolvedLang;
+      setLanguage(resolvedLang);
+      const savedVoice = await store.get<string>("voice");
+      voiceRef.current = savedVoice || (resolvedLang === "pt-BR" ? DEFAULT_VOICE_PT_BR : DEFAULT_VOICE_EN);
       if (typeof savedSkipCodeBlocks === "boolean") {
         skipCodeBlocksRef.current = savedSkipCodeBlocks;
       }
@@ -145,12 +171,30 @@ export default function FloatingWidget() {
   }, []);
 
   useEffect(() => {
-    const unlisten = listen<ReaderSettingsUpdate>("settings-updated", (event) => {
+    const unlistenSettings = listen<ReaderSettingsUpdate>("settings-updated", (event) => {
       if (typeof event.payload.skipCodeBlocks === "boolean") {
         skipCodeBlocksRef.current = event.payload.skipCodeBlocks;
       }
+      if (typeof event.payload.language === "string") {
+        const nextLang = normalizeAppLanguage(event.payload.language);
+        languageRef.current = nextLang;
+        setLanguage(nextLang);
+      }
+      if (typeof event.payload.voice === "string" && event.payload.voice) {
+        voiceRef.current = event.payload.voice;
+      }
     });
-    return () => { unlisten.then(fn => fn()); };
+    const unlistenTrayLang = listen<{ language?: string }>("tray-language-selected", (event) => {
+      if (event.payload?.language) {
+        const nextLang = normalizeAppLanguage(event.payload.language);
+        languageRef.current = nextLang;
+        setLanguage(nextLang);
+      }
+    });
+    return () => {
+      unlistenSettings.then(fn => fn());
+      unlistenTrayLang.then(fn => fn());
+    };
   }, []);
 
   // ── Listen for Sidecar Events ──
@@ -252,7 +296,10 @@ export default function FloatingWidget() {
       setErrorMessage(""); // clear any previous error
       
       const store = storeRef.current || await load("settings.json", { defaults: {}, autoSave: true });
-      const voice = (await store.get<string>("voice")) || "am_fenrir";
+      const fallbackVoice = languageRef.current === "pt-BR" ? DEFAULT_VOICE_PT_BR : DEFAULT_VOICE_EN;
+      const voice = (await store.get<string>("voice")) || voiceRef.current || fallbackVoice;
+      voiceRef.current = voice;
+      const langCode = kokoroLangCodeForVoice(voice);
       const volume = (await store.get<number>("volume")) ?? 1.0;
       const estimatorContext = {
         backend: DEFAULT_BACKEND_ID,
@@ -268,6 +315,7 @@ export default function FloatingWidget() {
         voice: voice,
         volume: volume,
         requestId,
+        langCode,
         segments: synthesisSegments,
       });
       // Status remains "Generating" until the first audible buffer is reported.
@@ -282,13 +330,20 @@ export default function FloatingWidget() {
 
   // ── Listen to Hotkey ──
   useEffect(() => {
-    const unlisten = listen("shortcut-triggered", async () => {
+    const unlisten = listen<ShortcutTriggerPayload | null>("shortcut-triggered", async (event) => {
       try {
-        const clipboardPayload = await invoke<ClipboardPayload>("read_clipboard_payload");
+        const captureSelection = event.payload?.captureSelection ?? false;
+        const clipboardPayload = await invoke<ClipboardPayload>("read_clipboard_payload", {
+          captureSelection,
+        });
         const clipboardText = structuredClipboardText(clipboardPayload);
         if (clipboardText && clipboardText.trim()) {
+          const store = storeRef.current || await load("settings.json", { defaults: {}, autoSave: true });
+          const savedVoice = (await store.get<string>("voice")) || voiceRef.current;
+          const speechLanguage = isPortugueseVoice(savedVoice) ? "pt-BR" : "en";
           const speechPlan = planTextForTTS(clipboardText, {
             skipCodeBlocks: skipCodeBlocksRef.current,
+            language: speechLanguage,
           });
           lastSpeechPlan.current = speechPlan;
           setCanReplay(speechPlan.some((segment) => Boolean(segment.spokenText)));
@@ -426,10 +481,13 @@ export default function FloatingWidget() {
     generationElapsedMs,
     firstAudioEstimateMs,
   );
-  const generationRemaining = estimatedRemainingLabel(
+  const rawGenerationRemaining = estimatedRemainingLabel(
     generationElapsedMs,
     firstAudioEstimateMs,
   );
+  const generationRemaining = rawGenerationRemaining === "almost ready"
+    ? t.almostReady
+    : rawGenerationRemaining;
   
   // Only play the entrance pop once
   useEffect(() => {
@@ -444,7 +502,7 @@ export default function FloatingWidget() {
           key={subtleFlashKey}
           className="copied-toast animate-toast-in-out absolute pointer-events-none flex items-center"
         >
-          clipboard copied
+          {t.clipboardCopied}
           <CopyIcon />
         </div>
       )}
@@ -458,7 +516,7 @@ export default function FloatingWidget() {
         <button
           onClick={handlePlayPause}
           onMouseDown={(e) => e.stopPropagation()}
-          title={status === "Speaking" ? "Pause" : "Read Aloud"}
+          title={status === "Speaking" ? t.pauseTitle : t.readAloudTitle}
           className="
             w-9 h-9 rounded-full flex items-center justify-center shrink-0
             bg-[#8AB4F8] hover:bg-[#AECBFA]
@@ -473,7 +531,7 @@ export default function FloatingWidget() {
         <button
           onClick={handleStop}
           onMouseDown={(e) => e.stopPropagation()}
-          title="Stop & Reset"
+          title={t.stopTitle}
           className="
             w-7 h-7 rounded-full flex items-center justify-center shrink-0
             bg-white/5 hover:bg-white/10
@@ -490,7 +548,7 @@ export default function FloatingWidget() {
           onClick={handleReplay}
           onMouseDown={(e) => e.stopPropagation()}
           disabled={!canReplay}
-          title={`Replay current sentence (${navigator.platform.includes("Mac") ? "⌥←" : "Alt+←"})`}
+          title={t.replayTitle(navigator.platform.includes("Mac") ? "⌥←" : "Alt+←")}
           className="
             w-7 h-7 rounded-full flex items-center justify-center shrink-0
             bg-white/5 hover:bg-white/10 disabled:opacity-25 disabled:hover:bg-white/5
@@ -508,11 +566,11 @@ export default function FloatingWidget() {
             title={status === 'TTS Error' && errorMessage ? errorMessage : undefined}
             data-tauri-drag-region
           >
-            {status}
+            {t.status[status]}
           </span>
           {status === "Generating" && (
             <span className="mt-1 text-[8px] leading-none text-white/35 tabular-nums">
-              {generationRemaining ?? "estimating"}
+              {generationRemaining ?? t.estimating}
             </span>
           )}
         </div>
@@ -522,7 +580,7 @@ export default function FloatingWidget() {
           onClick={() => cycleSpeed(1)}
           onWheel={handleWheel}
           onMouseDown={(e) => e.stopPropagation()}
-          title={`Speed: ${speed}x (Scroll or click)`}
+          title={t.speedTitle(speed)}
           className="
             w-9 h-9 rounded-full flex items-center justify-center shrink-0
             bg-white/5 hover:bg-white/10
@@ -539,7 +597,7 @@ export default function FloatingWidget() {
           type="button"
           onClick={handleClose}
           onPointerDown={(e) => e.stopPropagation()}
-          title="Close"
+          title={t.closeTitle}
           className="
             w-7 h-7 rounded-full flex items-center justify-center shrink-0
             bg-white/5 hover:bg-red-500/20

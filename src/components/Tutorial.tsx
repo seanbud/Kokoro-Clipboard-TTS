@@ -1,10 +1,47 @@
-
+import { useEffect, useState } from "react";
 import { load } from "@tauri-apps/plugin-store";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { error } from "@tauri-apps/plugin-log";
+import {
+  detectSystemAppLanguage,
+  getTranslations,
+  normalizeAppLanguage,
+  type AppLanguage,
+} from "../utils/i18n";
 
 export default function Tutorial() {
+  const [language, setLanguage] = useState<AppLanguage>(() => detectSystemAppLanguage());
+  const t = getTranslations(language).tutorial;
 
+  useEffect(() => {
+    (async () => {
+      try {
+        const store = await load("settings.json", { defaults: {}, autoSave: false });
+        const savedLang = await store.get<string>("language");
+        if (savedLang) {
+          setLanguage(normalizeAppLanguage(savedLang));
+        }
+      } catch {
+        // Keep fallback language if store is unavailable.
+      }
+    })();
+
+    const unlistenSettings = listen<{ language?: string }>("settings-updated", (event) => {
+      if (event.payload?.language) {
+        setLanguage(normalizeAppLanguage(event.payload.language));
+      }
+    });
+    const unlistenTrayLang = listen<{ language?: string }>("tray-language-selected", (event) => {
+      if (event.payload?.language) {
+        setLanguage(normalizeAppLanguage(event.payload.language));
+      }
+    });
+    return () => {
+      unlistenSettings.then((fn) => fn());
+      unlistenTrayLang.then((fn) => fn());
+    };
+  }, []);
 
   const handleDismiss = async () => {
     try {
@@ -38,10 +75,10 @@ export default function Tutorial() {
         <div className="w-full px-12 py-12 mt-8" data-tauri-drag-region>
           {/* Title */}
           <h1 className="text-3xl font-bold text-white text-center mb-2 tracking-tight" data-tauri-drag-region>
-            Welcome to Kokoro TTS
+            {t.welcomeTitle}
           </h1>
           <p className="text-base text-white/40 text-center mb-12" data-tauri-drag-region>
-            The fast, 100% local clipboard reader.
+            {t.welcomeSubtitle}
           </p>
 
           {/* Steps */}
@@ -51,10 +88,9 @@ export default function Tutorial() {
                 <span className="text-sm font-bold text-[#8AB4F8]">1</span>
               </div>
               <div>
-                <p className="text-[19px] text-white/90 font-semibold tracking-tight">Find the tray icon</p>
+                <p className="text-[19px] text-white/90 font-semibold tracking-tight">{t.step1Title}</p>
                 <p className="text-[15px] text-white/30 mt-1 leading-relaxed">
-                  Kokoro lives in your {isMac ? "menu bar" : "system tray"} at the{" "}
-                  {isMac ? "top" : "bottom"}-right.
+                  {t.step1Description(isMac)}
                 </p>
               </div>
             </div>
@@ -64,13 +100,13 @@ export default function Tutorial() {
                 <span className="text-sm font-bold text-[#8AB4F8]">2</span>
               </div>
               <div>
-                <p className="text-[19px] text-white/90 font-semibold tracking-tight">Copy & press shortcut</p>
+                <p className="text-[19px] text-white/90 font-semibold tracking-tight">{t.step2Title(isMac)}</p>
                 <p className="text-[15px] text-white/30 mt-1 leading-relaxed">
-                  Copy text to clipboard, then press{" "}
+                  {t.step2BeforeKey(isMac)}{" "}
                   <kbd className="px-2.5 py-0.5 rounded-lg bg-white/5 text-white/50 font-mono text-xs border border-white/5 ml-1">
                     {shortcutKey}
                   </kbd>
-                  {" "}or choose Read Clipboard from the tray menu.
+                  {" "}{t.step2AfterKey}
                 </p>
               </div>
             </div>
@@ -80,9 +116,9 @@ export default function Tutorial() {
                 <span className="text-sm font-bold text-[#8AB4F8]">3</span>
               </div>
               <div>
-                <p className="text-[19px] text-white/90 font-semibold tracking-tight">Control playback</p>
+                <p className="text-[19px] text-white/90 font-semibold tracking-tight">{t.step3Title}</p>
                 <p className="text-[15px] text-white/30 mt-1 leading-relaxed">
-                  A small pill widget will appear near your cursor. Use it to play/stop or change speed.
+                  {t.step3Description}
                 </p>
               </div>
             </div>
@@ -98,7 +134,7 @@ export default function Tutorial() {
               active:scale-[0.98] transition-smooth
             "
           >
-            Sounds good!
+            {t.dismissButton}
           </button>
         </div>
       </div>

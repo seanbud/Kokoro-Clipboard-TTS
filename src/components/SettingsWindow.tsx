@@ -18,18 +18,23 @@ import {
   type UpdateDownloadProgress,
 } from "../utils/updateProgress";
 import { getPlatformDefaultShortcut } from "../utils/shortcuts";
+import {
+  DEFAULT_VOICE_EN,
+  DEFAULT_VOICE_PT_BR,
+  detectSystemAppLanguage,
+  formatVoicePresetOption,
+  getTranslations,
+  kokoroLangCodeForVoice,
+  normalizeAppLanguage,
+  VOICE_CATALOG,
+  voiceGroupLabel,
+  voicePreviewText,
+  type AppLanguage,
+  type VoicePresetGroup,
+} from "../utils/i18n";
 
-// ─── Kokoro voice presets ──────────────────────────────────────────────────
-const VOICE_PRESETS = [
-  "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore",
-  "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky", "am_adam",
-  "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx",
-  "am_puck", "am_santa", "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
-  "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
-] as const;
-
-const DEFAULT_VOICE = "am_fenrir";
-const VOICE_PREVIEW_TEXT = "Okay, this is how I'll sound while reading for you.";
+const VOICE_GROUPS: readonly VoicePresetGroup[] = ["pt-BR", "en-US", "en-GB"];
+const DEFAULT_VOICE = DEFAULT_VOICE_EN;
 
 type VoicePreviewState = "idle" | "preparing" | "playing";
 type UpdaterState = "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
@@ -46,13 +51,14 @@ async function applyGlobalShortcut(shortcut: string, enabled: boolean) {
   if (enabled) {
     await register(shortcut, (event) => {
       if (event.state === "Pressed") {
-        void emit("shortcut-triggered");
+        void emit("shortcut-triggered", { captureSelection: true });
       }
     });
   }
 }
 
 export default function SettingsWindow() {
+  const [language, setLanguage] = useState<AppLanguage>(() => detectSystemAppLanguage());
   const [voice, setVoice] = useState(DEFAULT_VOICE);
   const [shortcut, setShortcut] = useState(getPlatformDefaultShortcut());
   const [shortcutEnabled, setShortcutEnabled] = useState(true);
@@ -73,6 +79,7 @@ export default function SettingsWindow() {
   
   const [devices, setDevices] = useState<{id: number, name: string}[]>([]);
   const [currentDevice, setCurrentDevice] = useState<number>(0);
+  const t = getTranslations(language).settings;
 
   // ── Dragging ──
   const handleDrag = () => {
@@ -108,8 +115,19 @@ export default function SettingsWindow() {
 
       // 2. Fetch local store settings
       const store = await load("settings.json", { defaults: {}, autoSave: false });
+      const savedLangRaw = await store.get<string>("language");
+      const resolvedLang = savedLangRaw
+        ? normalizeAppLanguage(savedLangRaw)
+        : detectSystemAppLanguage();
+      setLanguage(resolvedLang);
+      void invoke("set_app_language", { language: resolvedLang }).catch(() => {});
+
       const v = await store.get<string>("voice");
-      if (v) setVoice(v);
+      if (v) {
+        setVoice(v);
+      } else if (resolvedLang === "pt-BR") {
+        setVoice(DEFAULT_VOICE_PT_BR);
+      }
       const s = await store.get<string>("shortcut");
       const e = await store.get<boolean>("shortcut-enabled");
       const savedShortcut = s || getPlatformDefaultShortcut();
@@ -130,6 +148,29 @@ export default function SettingsWindow() {
     })();
   }, []);
 
+  // ── Immediate language change (from UI or System Tray) ──
+  const handleLanguageChange = useCallback(async (nextLang: AppLanguage) => {
+    setLanguage(nextLang);
+    try {
+      const store = await load("settings.json", { defaults: {}, autoSave: false });
+      await store.set("language", nextLang);
+      await store.save();
+      await invoke("set_app_language", { language: nextLang }).catch(() => {});
+      await emit("settings-updated", { language: nextLang });
+    } catch (error) {
+      console.error("Failed to persist language:", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unlistenTray = listen<{ language?: string }>("tray-language-selected", (event) => {
+      if (event.payload?.language) {
+        void handleLanguageChange(normalizeAppLanguage(event.payload.language));
+      }
+    });
+    return () => { unlistenTray.then((fn) => fn()); };
+  }, [handleLanguageChange]);
+
   // ── Voice preview lifecycle ──
   useEffect(() => {
     const unlisten = listen<TtsLifecycleEvent>("tts-event", (event) => {
@@ -147,7 +188,7 @@ export default function SettingsWindow() {
       } else if (lifecycle.event === "error") {
         const message = typeof lifecycle.data.message === "string"
           ? lifecycle.data.message
-          : "Voice preview failed";
+          : t.previewFailed;
         voicePreviewRequestIdRef.current = null;
         setVoicePreviewError(message);
         setVoicePreviewState("idle");
@@ -160,7 +201,7 @@ export default function SettingsWindow() {
       voicePreviewRequestIdRef.current = null;
       if (requestId) void invoke("stop_tts", { requestId }).catch(() => {});
     };
-  }, []);
+  }, [t.previewFailed]);
 
   const handleVoicePreview = useCallback(async () => {
     const activeRequestId = voicePreviewRequestIdRef.current;
@@ -175,18 +216,21 @@ export default function SettingsWindow() {
     voicePreviewRequestIdRef.current = requestId;
     setVoicePreviewError("");
     setVoicePreviewState("preparing");
+    const previewText = voicePreviewText(voice, language);
+    const langCode = kokoroLangCodeForVoice(voice);
 
     try {
       await invoke("send_to_tts", {
-        text: VOICE_PREVIEW_TEXT,
+        text: previewText,
         speed: 1.0,
         voice,
         volume,
         requestId,
+        langCode,
         segments: [{
           id: "voice-preview",
           kind: "sentence",
-          spokenText: VOICE_PREVIEW_TEXT,
+          spokenText: previewText,
           pauseAfterMs: 0,
         }],
       });
@@ -196,7 +240,7 @@ export default function SettingsWindow() {
       setVoicePreviewError(String(error));
       setVoicePreviewState("idle");
     }
-  }, [voice, volume]);
+  }, [voice, volume, language]);
 
   // ── Signed application updates ──
   const handleCheckForUpdates = useCallback(async () => {
@@ -265,13 +309,15 @@ export default function SettingsWindow() {
   // ── Save settings ──
   const handleSave = useCallback(async () => {
     const store = await load("settings.json", { defaults: {}, autoSave: false });
+    await store.set("language", language);
     await store.set("voice", voice);
     await store.set("shortcut", shortcut);
     await store.set("shortcut-enabled", shortcutEnabled);
     await store.set("volume", volume);
     await store.set("skip-code-blocks", skipCodeBlocks);
     await store.save();
-    await emit("settings-updated", { skipCodeBlocks });
+    await invoke("set_app_language", { language }).catch(() => {});
+    await emit("settings-updated", { skipCodeBlocks, language, voice });
 
     try {
       await applyGlobalShortcut(shortcut, shortcutEnabled);
@@ -281,7 +327,7 @@ export default function SettingsWindow() {
 
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
-  }, [voice, shortcut, shortcutEnabled, volume, skipCodeBlocks]);
+  }, [language, voice, shortcut, shortcutEnabled, volume, skipCodeBlocks]);
 
   // ── Key recorder ──
   const handleKeyRecord = useCallback((e: React.KeyboardEvent) => {
@@ -326,15 +372,35 @@ export default function SettingsWindow() {
         onMouseDown={handleDrag}
       >
         <h1 className="text-xs font-bold uppercase tracking-[0.1em] text-white/60 pointer-events-none">
-          Settings
+          {t.title}
         </h1>
       </div>
 
       <div className="flex-1 overflow-y-auto p-6 space-y-6 animate-fade-in">
+        {/* App Language (i18n) */}
+        <div className="space-y-2">
+          <label className="text-xs font-medium text-white/50 uppercase tracking-wider">
+            {t.languageLabel}
+          </label>
+          <select
+            value={language}
+            onChange={(e) => void handleLanguageChange(normalizeAppLanguage(e.target.value))}
+            aria-label={t.languageLabel}
+            className="w-full px-4 py-2.5 rounded-xl bg-[#2D2D2D] border border-white/10 text-sm text-white/90 focus:outline-none focus:border-[#8AB4F8]/50 transition-smooth cursor-pointer"
+          >
+            <option value="pt-BR" className="bg-[#2D2D2D]">
+              {t.languagePtBr}
+            </option>
+            <option value="en" className="bg-[#2D2D2D]">
+              {t.languageEn}
+            </option>
+          </select>
+        </div>
+
         {/* Voice Preset */}
         <div className="space-y-2">
           <label className="text-xs font-medium text-white/50 uppercase tracking-wider">
-            Voice Preset
+            {t.voicePresetLabel}
           </label>
           <div className="flex gap-2">
             <select
@@ -342,34 +408,42 @@ export default function SettingsWindow() {
               onChange={(e) => setVoice(e.target.value)}
               className="min-w-0 flex-1 px-4 py-2.5 rounded-xl bg-[#2D2D2D] border border-white/10 text-sm text-white/90 focus:outline-none focus:border-[#8AB4F8]/50 transition-smooth cursor-pointer"
             >
-              {VOICE_PRESETS.map((v) => (
-                <option key={v} value={v} className="bg-[#2D2D2D]">
-                  {v.replace("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}
-                </option>
+              {VOICE_GROUPS.map((group) => (
+                <optgroup
+                  key={group}
+                  label={voiceGroupLabel(group, language)}
+                  className="bg-[#2D2D2D] text-white/70"
+                >
+                  {VOICE_CATALOG.filter((item) => item.group === group).map((item) => (
+                    <option key={item.id} value={item.id} className="bg-[#2D2D2D] text-white">
+                      {formatVoicePresetOption(item, language)}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
             <button
               type="button"
               onClick={handleVoicePreview}
-              title={voicePreviewState === "idle" ? "Hear this voice" : "Stop voice preview"}
+              title={voicePreviewState === "idle" ? t.previewTitleIdle : t.previewTitleStop}
               className={`min-w-24 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-smooth ${voicePreviewState === "idle" ? "bg-white/5 border-white/10 hover:bg-white/10 text-white/60 hover:text-[#8AB4F8]" : "bg-[#1C2B41] border-[#8AB4F8]/30 text-[#AECBFA] hover:bg-[#233752]"}`}
             >
               {voicePreviewState === "preparing"
-                ? "Preparing…"
+                ? t.previewPreparing
                 : voicePreviewState === "playing"
-                  ? "Stop"
-                  : "Preview"}
+                  ? t.previewStop
+                  : t.previewIdle}
             </button>
           </div>
           <p className={`min-h-4 text-[11px] leading-4 ${voicePreviewError ? "text-red-300/80" : "text-white/30"}`} aria-live="polite">
-            {voicePreviewError || (voicePreviewState === "idle" ? "Uses the selected voice and volume before saving." : "Preview replaces any speech already playing.")}
+            {voicePreviewError || (voicePreviewState === "idle" ? t.previewHintIdle : t.previewHintPlaying)}
           </p>
         </div>
 
         {/* Audio Output Device */}
         <div className="space-y-2">
           <label className="text-xs font-medium text-white/50 uppercase tracking-wider">
-            Audio Output
+            {t.audioOutputLabel}
           </label>
           <div className="flex gap-2">
             <select
@@ -381,7 +455,7 @@ export default function SettingsWindow() {
               }}
               className="flex-1 px-4 py-2.5 rounded-xl bg-[#2D2D2D] border border-white/10 text-sm text-white/90 focus:outline-none focus:border-[#8AB4F8]/50 transition-smooth cursor-pointer"
             >
-              {devices.length === 0 && <option value={0}>Default System Device</option>}
+              {devices.length === 0 && <option value={0}>{t.defaultSystemDevice}</option>}
               {devices.map((d) => (
                 <option key={d.id} value={d.id} className="bg-[#2D2D2D]">
                   {d.name.substring(0, 40) + (d.name.length > 40 ? "..." : "")}
@@ -390,10 +464,10 @@ export default function SettingsWindow() {
             </select>
             <button
               onClick={() => invoke("test_audio", { volume })}
-              title="Play a test beep"
+              title={t.testAudioTitle}
               className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 hover:bg-white/10 transition-smooth text-white/60 hover:text-[#8AB4F8]"
             >
-              Test
+              {t.testAudioButton}
             </button>
           </div>
         </div>
@@ -402,7 +476,7 @@ export default function SettingsWindow() {
         <div className="space-y-3">
           <div className="flex justify-between items-center">
             <label className="text-xs font-medium text-white/50 uppercase tracking-wider">
-              Volume
+              {t.volumeLabel}
             </label>
             <span className="text-[11px] font-bold text-[#8AB4F8] tabular-nums">
               {Math.round(volume * 100)}%
@@ -422,16 +496,16 @@ export default function SettingsWindow() {
         {/* Code behavior */}
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="text-sm text-white/70">Skip Code Blocks</div>
+            <div className="text-sm text-white/70">{t.skipCodeBlocksTitle}</div>
             <p className="mt-1 text-[11px] leading-relaxed text-white/35">
-              Always announces the block. When enabled, says “Code block skipped” instead of reading it.
+              {t.skipCodeBlocksDescription}
             </p>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={skipCodeBlocks}
-            aria-label="Skip code blocks"
+            aria-label={t.skipCodeBlocksTitle}
             onClick={() => setSkipCodeBlocks(!skipCodeBlocks)}
             className={`mt-0.5 w-10 h-5 shrink-0 rounded-full transition-smooth relative ${skipCodeBlocks ? "bg-[#8AB4F8]" : "bg-white/10"}`}
           >
@@ -444,7 +518,7 @@ export default function SettingsWindow() {
         {/* Global Shortcut */}
         <div className="space-y-2">
           <label className="text-xs font-medium text-white/50 uppercase tracking-wider">
-            Global Shortcut
+            {t.globalShortcutLabel}
           </label>
           <div className="flex gap-2">
             <div
@@ -454,7 +528,7 @@ export default function SettingsWindow() {
               onBlur={() => setRecording(false)}
               className={`flex-1 px-4 py-2.5 rounded-xl text-sm font-medium border transition-smooth cursor-pointer ${recording ? "border-[#8AB4F8] bg-[#1C2B41] text-[#D3E3FD]" : "border-white/10 bg-[#2D2D2D] text-white/90"}`}
             >
-              {recording ? "Press keys..." : shortcut}
+              {recording ? t.pressKeys : shortcut}
             </div>
             <button
               onClick={() => {
@@ -463,14 +537,14 @@ export default function SettingsWindow() {
               }}
               className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 hover:bg-white/10 transition-smooth text-white/60 hover:text-white/90"
             >
-              Reset
+              {t.resetButton}
             </button>
           </div>
         </div>
 
         {/* Enable / Disable */}
         <div className="flex items-center justify-between">
-          <span className="text-sm text-white/70">Enable Shortcut</span>
+          <span className="text-sm text-white/70">{t.enableShortcutLabel}</span>
           <button
             onClick={() => setShortcutEnabled(!shortcutEnabled)}
             className={`w-10 h-5 rounded-full transition-smooth relative ${shortcutEnabled ? "bg-[#8AB4F8]" : "bg-white/10"}`}
@@ -485,17 +559,15 @@ export default function SettingsWindow() {
         <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.025] p-4">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <div className="text-sm text-white/70">Application Updates</div>
+              <div className="text-sm text-white/70">{t.updatesTitle}</div>
               <p className="mt-1 text-[11px] leading-relaxed text-white/35" aria-live="polite">
-                {updaterState === "checking" && "Checking GitHub Releases…"}
-                {updaterState === "current" && `You're up to date${appVersion ? ` on v${appVersion}` : ""}.`}
-                {updaterState === "available" && `Version ${availableVersion} is ready to download.`}
-                {updaterState === "downloading" && (downloadProgress.percent !== null
-                  ? `Downloading version ${availableVersion} — ${downloadProgress.percent}%`
-                  : `Downloading version ${availableVersion}…`)}
-                {updaterState === "ready" && `Version ${availableVersion} is installed. Restart to finish.`}
-                {updaterState === "error" && (updateError || "The update check failed. Please try again.")}
-                {updaterState === "idle" && `Installed version${appVersion ? `: v${appVersion}` : ""}.`}
+                {updaterState === "checking" && t.updatesChecking}
+                {updaterState === "current" && t.updatesCurrent(appVersion)}
+                {updaterState === "available" && t.updatesAvailable(availableVersion)}
+                {updaterState === "downloading" && t.updatesDownloading(availableVersion, downloadProgress.percent)}
+                {updaterState === "ready" && t.updatesReady(availableVersion)}
+                {updaterState === "error" && (updateError || t.updatesErrorDefault)}
+                {updaterState === "idle" && t.updatesIdle(appVersion)}
               </p>
             </div>
             <button
@@ -509,16 +581,16 @@ export default function SettingsWindow() {
               className="shrink-0 min-w-24 px-4 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 hover:bg-white/10 disabled:opacity-40 disabled:cursor-wait transition-smooth text-white/60 hover:text-[#8AB4F8]"
             >
               {updaterState === "checking"
-                ? "Checking…"
+                ? t.updatesBtnChecking
                 : updaterState === "available"
-                  ? "Install"
+                  ? t.updatesBtnInstall
                   : updaterState === "downloading"
-                    ? "Installing…"
+                    ? t.updatesBtnInstalling
                     : updaterState === "ready"
-                      ? "Restart"
+                      ? t.updatesBtnRestart
                       : updaterState === "error"
-                        ? "Retry"
-                        : "Check"}
+                        ? t.updatesBtnRetry
+                        : t.updatesBtnCheck}
             </button>
           </div>
           {updaterState === "downloading" && (
@@ -536,7 +608,7 @@ export default function SettingsWindow() {
           onClick={handleSave}
           className={`w-full py-3.5 rounded-full font-bold text-sm tracking-wide transition-smooth shadow-lg ${saved ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30" : "bg-[#8AB4F8] hover:bg-[#AECBFA] text-[#202124] active:scale-[0.98]"}`}
         >
-          {saved ? "✓ Saved" : "Save Changes"}
+          {saved ? t.saved : t.saveChanges}
         </button>
 
         {/* Open Logs Folder */}
@@ -544,7 +616,7 @@ export default function SettingsWindow() {
           onClick={handleOpenLogsFolder}
           className="w-full py-2.5 rounded-full text-xs font-semibold tracking-wide transition-smooth bg-white/5 border border-white/10 hover:bg-white/10 text-white/40 hover:text-white/70"
         >
-          Open Logs Folder
+          {t.openLogsFolder}
         </button>
       </div>
     </div>
