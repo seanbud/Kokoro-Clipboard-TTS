@@ -193,11 +193,22 @@ jobs:
           }
           trap cleanup_sidecar EXIT
 
-          for _ in {1..60}; do
-            if curl --fail --silent --max-time 2 http://127.0.0.1:8794/health; then
-              cleanup_sidecar
-              trap - EXIT
+          # Cold one-file launches can exceed 90s (#39). Match the app's
+          # recovery window, counting time spent in the HTTP probes too.
+          deadline=$((SECONDS + 300))
+          while true; do
+            if ! kill -0 "$SIDECAR_PID" 2>/dev/null; then
+              echo "Frozen sidecar exited before becoming healthy" >&2
+              break
+            fi
+            if health=$(curl --fail --silent --max-time 2 http://127.0.0.1:8794/health) &&
+              python -c 'import json,sys; h=json.load(sys.stdin); sys.exit(h.get("status")!="ok" or h.get("sidecar")!="kokoro-tts")' <<< "$health"; then
+              echo "$health"
               exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "Frozen sidecar did not become healthy within 300 seconds" >&2
+              break
             fi
             sleep 1
           done
