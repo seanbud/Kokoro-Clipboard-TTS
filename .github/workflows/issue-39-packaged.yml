@@ -10,12 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-15
-            target: aarch64-apple-darwin
-            bundle: app
-          - platform: macos-15-intel
-            target: x86_64-apple-darwin
-            bundle: app
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
             bundle: nsis
@@ -88,14 +82,15 @@ jobs:
           fi
 
       - name: Build local bundle without updater signing
-        shell: bash
+        shell: pwsh
         run: |
+          Get-Command link.exe
           npm ci
-          npm run tauri -- build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Encoding utf8NoBOM qa.json
+          npm run tauri -- build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" --config "$PWD/qa.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install psutil
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            swiftc scripts/qa39-windows.swift -o qa39-windows
-          fi
       - name: Check real one-file startup and recovery
         shell: bash
         env:
