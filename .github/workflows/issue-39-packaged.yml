@@ -10,9 +10,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundle: nsis
+          - platform: macos-15
+            target: aarch64-apple-darwin
+            bundle: app
+          - platform: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: app
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 75
     env:
@@ -82,15 +85,23 @@ jobs:
           fi
 
       - name: Build local bundle without updater signing
-        shell: pwsh
+        shell: bash
         run: |
-          Get-Command link.exe
           npm ci
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Encoding utf8NoBOM qa.json
-          npm run tauri -- build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" --config "$PWD/qa.json"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run tauri -- build --target "${{ matrix.target }}" --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
           python -m pip install psutil
+          swiftc scripts/qa39-windows.swift -o qa39-windows
+      - name: Check Core Audio output on the Apple Silicon test runner
+        if: matrix.platform == 'macos-15'
+        shell: bash
+        run: |
+          system_profiler SPAudioDataType
+          if ! python -c 'import sounddevice as sd; print(sd.query_devices(kind="output"))'; then
+            echo "No default output. Provision a virtual Core Audio device for this ephemeral runner."
+            brew install --cask blackhole-2ch
+            sleep 10
+            system_profiler SPAudioDataType
+          fi
       - name: Check real one-file startup and recovery
         shell: bash
         env:

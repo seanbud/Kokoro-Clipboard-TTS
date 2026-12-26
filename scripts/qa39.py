@@ -13,6 +13,8 @@ import psutil
 assert os.environ.get("GITHUB_ACTIONS") == "true"
 target = sys.argv[1]
 arm = target == "aarch64-apple-darwin"
+config = json.loads(Path("src-tauri/tauri.conf.json").read_text())
+sizes = {w["label"]: f"{w['width']}x{w['height']}" for w in config["app"]["windows"]}
 release = Path("src-tauri/target") / target / "release"
 if sys.platform == "darwin":
     bundle = release / "bundle/macos/kokoro-clipboard-tts.app"
@@ -74,18 +76,18 @@ def run_case(case):
         if sys.platform == "darwin":
             visible = windows(app.pid)
             print("Initial windows", visible)
-            assert "500x400" in visible
+            assert sizes["splash"] in visible
         if case == "exit":
             sidecar.kill()
             time.sleep(5)
             log = log_path.read_text(errors="replace")
             assert "Sidecar terminated:" in log and "Sidecar health:" not in log
-            assert "500x400" in windows(app.pid)
+            assert sizes["splash"] in windows(app.pid)
             return
         if case != "normal":
             time.sleep(max(0, case - (time.monotonic() - start)))
             assert not listening()
-            assert "500x400" in windows(app.pid)
+            assert sizes["splash"] in windows(app.pid)
             sidecar.resume()
         while not listening():
             assert app.poll() is None and sidecar.is_running()
@@ -104,12 +106,13 @@ def run_case(case):
         if sys.platform == "darwin":
             visible = windows(app.pid)
             print("Final windows", visible)
-            assert ("500x400" in visible) == (case == 330)
+            assert (sizes["splash"] in visible) == (case == 330)
             if case != 330:
-                assert "620x460" in visible, "First-run tutorial did not open"
+                assert sizes["tutorial"] in visible, "First-run tutorial did not open"
         if case == 330:
             return
         if arm:
+            print("Output devices", request("devices"))
             result = request("tts", {"text": "Kokoro startup check.", "request_id": "qa39"})
             assert result["status"] == "ok"
             for _ in range(90):
@@ -135,7 +138,7 @@ def run_case(case):
 
 
 failures = []
-for case in (["normal", 111, 200, 330, "exit"] if arm else ["normal"]):
+for case in (["normal", 98, 200, 330, "exit", "normal", "normal", "normal"] if arm else ["normal"]):
     try:
         run_case(case)
     except Exception as exc:
