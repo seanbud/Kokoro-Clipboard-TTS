@@ -1,0 +1,104 @@
+name: Issue 39 packaged startup
+on:
+  push:
+    branches: [codex/39-packaged-checks]
+permissions:
+  contents: read
+jobs:
+  startup:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-15
+            target: aarch64-apple-darwin
+            bundle: app
+          - platform: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: app
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 75
+    env:
+      HF_HUB_DISABLE_XET: "1"
+      PIP_NO_CACHE_DIR: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Prepare offline dependencies
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          python -m spacy download en_core_web_sm
+          python - <<'PY'
+          from huggingface_hub import snapshot_download
+          snapshot_download(repo_id="hexgrad/Kokoro-82M", local_dir="sidecar/model",
+                            allow_patterns=["config.json","kokoro-v1_0.pth","voices/*.pt"],
+                            max_workers=4)
+          PY
+          test -s sidecar/model/kokoro-v1_0.pth
+          test -s sidecar/model/voices/am_fenrir.pt
+      - name: Build Sidecar with PyInstaller
+        shell: bash
+        run: |
+          python scripts/build_sonic_dsp.py
+
+          # Use platform-specific separator for --add-data
+          if [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            SEP=";"
+            SONIC_LIBRARY="sidecar/native/sonic_kctts.dll"
+            CODESIGN_ARGS=()
+          else
+            SEP=":"
+            SONIC_LIBRARY="sidecar/native/libsonic_kctts.dylib"
+            CODESIGN_ARGS=(--codesign-identity - --osx-entitlements-file src-tauri/sidecar.entitlements.plist)
+          fi
+          pyinstaller --onefile --name kokoro \
+            "${CODESIGN_ARGS[@]}" \
+            --add-data "sidecar/model${SEP}model" \
+            --add-binary "${SONIC_LIBRARY}${SEP}native" \
+            --collect-all kokoro \
+            --collect-all misaki \
+            --collect-all phonemizer \
+            --collect-all language_tags \
+            --collect-all espeakng_loader \
+            --collect-all en_core_web_sm \
+            --exclude-module onnxruntime \
+            --exclude-module spacy.tests \
+            sidecar/kokoro_server.py
+          mkdir -p src-tauri/binaries
+          if [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            mv dist/kokoro.exe src-tauri/binaries/kokoro-x86_64-pc-windows-msvc.exe
+          else
+            mv dist/kokoro "src-tauri/binaries/kokoro-${{ matrix.target }}"
+          fi
+
+      - name: Build local bundle without updater signing
+        shell: bash
+        run: |
+          npm ci
+          npm run tauri -- build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          python -m pip install psutil
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            swiftc scripts/qa39-windows.swift -o qa39-windows
+          fi
+      - name: Check real one-file startup and recovery
+        shell: bash
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: python -u scripts/qa39.py "${{ matrix.target }}"
