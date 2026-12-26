@@ -5,6 +5,19 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::{process::CommandChild, ShellExt};
 
+mod startup;
+
+const HEALTH_URL: &str = "http://127.0.0.1:8790/health";
+
+async fn healthy(client: &reqwest::Client, url: &str) -> bool {
+    let Ok(response) = client.get(url).send().await else {
+        return false;
+    };
+    response.status().is_success()
+        && matches!(response.json::<serde_json::Value>().await,
+            Ok(body) if body["status"] == "ok" && body["sidecar"] == "kokoro-tts")
+}
+
 const TTS_EVENT_PREFIX: &str = "[TTS_EVENT] ";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -64,6 +77,23 @@ impl SidecarManager {
             return Ok(());
         }
 
+        // Old tasks keep the disconnected state of their own child.
+        self.status = Arc::new(Mutex::new("starting".into()));
+        let _ = app.emit("sidecar-status", "starting");
+        self.spawn_child(app).map_err(|error| {
+            startup::publish(&self.status, "error:spawn", |s| {
+                let _ = app.emit("sidecar-status", s);
+            });
+            if let Some(path) = &self.log_path {
+                if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) {
+                    let _ = writeln!(file, "[SIDECAR ERROR] {error}");
+                }
+            }
+            error
+        })
+    }
+
+    fn spawn_child(&mut self, app: &AppHandle) -> Result<(), String> {
         // ─── Open sidecar log file ───
         // All sidecar stdout/stderr is captured here so users can diagnose errors.
         let log_dir = app
@@ -127,11 +157,12 @@ impl SidecarManager {
             std::thread::sleep(Duration::from_millis(200));
         }
 
-        {
-            let mut s = self.status.lock().unwrap();
-            *s = "starting".into();
-        }
-        let _ = app.emit("sidecar-status", "starting");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(500))
+            .build()
+            .map_err(|e| format!("Failed to create health client: {e}"))?;
 
         println!("[Kokoro] Attempting to spawn sidecar...");
 
@@ -225,8 +256,12 @@ impl SidecarManager {
         let log_file_arc2 = Arc::clone(&log_file_arc);
         let log_path_for_errors = log_path.clone();
         let handle_for_stdout = app.clone();
+        let status = Arc::clone(&self.status);
         tauri::async_runtime::spawn(async move {
             use tauri_plugin_shell::process::CommandEvent;
+            let emit = |s: &str| {
+                let _ = handle_for_stdout.emit("sidecar-status", s);
+            };
             while let Some(event) = rx.recv().await {
                 match event {
                     CommandEvent::Stdout(line) => {
@@ -260,7 +295,7 @@ impl SidecarManager {
                             }
                             let _ = handle_for_stdout.emit("tts-event", tts_event);
                         } else if let Some(startup_status) = startup_status_for_line(&line_str) {
-                            let _ = handle_for_stdout.emit("sidecar-status", startup_status);
+                            startup::publish(&status, startup_status, emit);
                         } else if line_str.contains("Chunk 0") {
                             let _ = handle_for_stdout.emit("tts-speaking", ());
                         } else if line_str.contains("[STATUS] FINISHED") {
@@ -293,8 +328,13 @@ impl SidecarManager {
                         eprint!("{}", line_str);
                     }
                     CommandEvent::Terminated(payload) => {
+                        startup::publish(&status, "error:terminated", emit);
+                        if let Some(file) = log_file_arc2.lock().unwrap().as_mut() {
+                            let _ = writeln!(file, "[Kokoro] Sidecar terminated: {payload:?}");
+                        }
                         println!("[Kokoro] Sidecar terminated with payload: {:?}", payload);
                         let _ = handle_for_stdout.emit("tts-finished", ());
+                        return;
                     }
                     CommandEvent::Error(err) => {
                         eprintln!("[Kokoro] Sidecar event error: {}", err);
@@ -311,58 +351,31 @@ impl SidecarManager {
                     _ => {}
                 }
             }
+            // A stream read error alone need not mean the process died.
+            // If the event channel closes without an exit payload, stop polling.
+            startup::publish(&status, "error:process", emit);
         });
 
         self.child = Some(child);
 
         // ─── Health Check Polling ───
         let handle_for_health = app.clone();
-        let status_arc = Arc::clone(&self.status);
+        let status = Arc::clone(&self.status);
         tauri::async_runtime::spawn(async move {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_millis(500))
-                .build()
-                .unwrap_or_default();
-
-            let mut attempts = 0;
-            // PyInstaller one-file bundles can take close to a minute to
-            // extract and import Torch on first launch, especially on macOS.
-            let max_attempts = 180; // ~90 seconds when connections are refused quickly
-
-            while attempts < max_attempts {
-                match client.get("http://127.0.0.1:8790/health").send().await {
-                    Ok(res) if res.status().is_success() => {
-                        println!("[Kokoro] Sidecar is healthy and ready.");
-                        {
-                            let mut s = status_arc.lock().unwrap();
-                            *s = "ready".into();
-                        }
-                        let _ = handle_for_health.emit("sidecar-status", "ready");
-                        // Keep the log file open so any post-startup crashes are still captured.
-                        break;
+            let start = std::time::Instant::now();
+            startup::poll(
+                &status,
+                || healthy(&client, HEALTH_URL),
+                |s| {
+                    let elapsed = start.elapsed().as_secs_f32();
+                    println!("[Kokoro] Sidecar health: {s} after {elapsed:.1}s");
+                    if let Some(file) = log_file_arc.lock().unwrap().as_mut() {
+                        let _ = writeln!(file, "[Kokoro] Sidecar health: {s} after {elapsed:.1}s");
                     }
-                    _ => {
-                        attempts += 1;
-                        if attempts % 10 == 0 {
-                            println!(
-                                "[Kokoro] Waiting for sidecar health check... (attempt {})",
-                                attempts
-                            );
-                        }
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                    }
-                }
-            }
-
-            if attempts >= max_attempts {
-                eprintln!("[Kokoro] Sidecar health check timed out.");
-                {
-                    let mut s = status_arc.lock().unwrap();
-                    *s = "error:timeout".into();
-                }
-                let _ = handle_for_health.emit("sidecar-status", "error:timeout");
-                // Leave the log file open so any further sidecar output is still captured.
-            }
+                    let _ = handle_for_health.emit("sidecar-status", s);
+                },
+            )
+            .await;
         });
 
         Ok(())
@@ -370,6 +383,7 @@ impl SidecarManager {
 
     pub fn kill(&mut self) {
         if let Some(child) = self.child.take() {
+            *self.status.lock().unwrap() = "disconnected".into();
             let pid = child.pid();
 
             #[cfg(target_os = "windows")]
@@ -391,16 +405,12 @@ impl SidecarManager {
             match child.kill() {
                 Ok(()) => {
                     println!("[Kokoro] Sidecar killed (PID: {})", pid);
-                    let mut s = self.status.lock().unwrap();
-                    *s = "disconnected".into();
                 }
                 Err(e) => {
                     println!(
                         "[Kokoro] Sidecar killed or already dead (PID: {}). Error: {}",
                         pid, e
                     );
-                    let mut s = self.status.lock().unwrap();
-                    *s = "disconnected".into();
                 }
             }
         }
@@ -420,6 +430,40 @@ impl Drop for SidecarManager {
 #[cfg(test)]
 mod tests {
     use super::{parse_tts_event, startup_status_for_line, TTS_EVENT_PREFIX};
+
+    #[tokio::test]
+    async fn health_requires_a_successful_kokoro_response() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/health", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ok = r#"{"status":"ok","sidecar":"kokoro-tts"}"#;
+        for (code, body, expected) in [
+            ("503 Unavailable", ok, false),
+            ("200 OK", "invalid", false),
+            ("200 OK", r#"{"status":"ok","sidecar":"other"}"#, false),
+            ("200 OK", ok, true),
+        ] {
+            let serve = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut stream).lines();
+                assert_eq!(
+                    lines.next_line().await.unwrap().unwrap(),
+                    "GET /health HTTP/1.1"
+                );
+                while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+                let response = format!(
+                    "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            };
+            let ((), actual) = tokio::join!(serve, super::healthy(&client, &url));
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn parses_structured_tts_event() {

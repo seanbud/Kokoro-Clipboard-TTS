@@ -54,7 +54,7 @@ export default function Splash() {
     return () => clearInterval(timer);
   }, []);
 
-  // Fetch and store the log path when an error occurs (called at most once)
+  // Fetch the log path on a startup failure.
   const handleEngineError = async () => {
     if (logPath) return; // already fetched
     try {
@@ -66,10 +66,7 @@ export default function Splash() {
   };
 
   // ── Main startup orchestration ──
-  // Order matters:
-  //   1. Register the event listener FIRST (so we never miss events)
-  //   2. Then invoke start_sidecar (which emits "starting" and later "ready")
-  //   3. Also poll initial status as a fallback
+  // Events and stored snapshots follow the same transitions.
   useEffect(() => {
     let active = true;
     let readyHandled = false; // Prevent double-fire from event + poller
@@ -82,11 +79,14 @@ export default function Splash() {
       setTimeout(() => { if (active) handleReady(); }, 1800);
     };
 
-    // Step 1: Register event listener BEFORE starting sidecar
-    const unlisten = listen<string>("sidecar-status", (event) => {
-      if (!active) return;
-      const s = event.payload;
-      console.log("[Splash] sidecar-status event:", s);
+    let lastStatus = "";
+    const failed = () => lastStatus.startsWith("error") && lastStatus !== "error:timeout";
+    const applyStatus = (s: string) => {
+      if (!active || readyHandled || failed() || s === lastStatus) return;
+      // A timeout can recover, but progress alone cannot clear the error.
+      if (lastStatus === "error:timeout" && s !== "ready" && !s.startsWith("error")) return;
+
+      lastStatus = s;
       if (s === "ready") {
         onReady();
       } else if (s === "starting") {
@@ -100,34 +100,29 @@ export default function Splash() {
         setStatus("Warming Up Voice");
       } else if (s.startsWith("error")) {
         setStartupStage("error");
-        setStatus("Engine Error");
+        if (s === "error:timeout") setStatus("Engine Startup Timed Out");
+        else if (s === "error:terminated") setStatus("Engine Process Exited");
+        else setStatus("Engine Error");
         handleEngineError();
       }
-    });
+    };
 
-    // Step 2: Start the sidecar AFTER listener is registered
+    const unlisten = listen<string>("sidecar-status", (event) => applyStatus(event.payload));
     invoke("start_sidecar").catch((e) => {
       console.error("[Splash] Failed to start sidecar:", e);
-      if (active) {
-        setStartupStage("error");
-        setStatus("Engine Error");
-        handleEngineError();
-      }
+      applyStatus("error:spawn");
     });
 
-    // Step 3: Fallback — poll initial status in case events were missed
-    const pollInterval = setInterval(() => {
-      if (!active || readyHandled) return;
-      invoke<string>("get_sidecar_status").then((s) => {
-        if (!active || readyHandled) return;
-        if (s === "ready") {
-          clearInterval(pollInterval);
-          onReady();
-        } else if (s === "starting") {
-          setStartupStage("starting");
-          setStatus("Starting TTS Engine");
-        }
-      });
+    // A snapshot requested before an event must not roll the splash back.
+    const pollInterval = setInterval(async () => {
+      if (!active || readyHandled || failed()) return;
+      const before = lastStatus;
+      try {
+        const snapshot = await invoke<string>("get_sidecar_status");
+        if (before === lastStatus) applyStatus(snapshot);
+      } catch (e) {
+        console.warn("[Splash] Could not read sidecar status:", e);
+      }
     }, 1000);
 
     return () => {
@@ -190,7 +185,7 @@ export default function Splash() {
     }
   };
 
-  const isError = status.includes("Error");
+  const isError = startupStage === "error";
   const startupProgress = estimatedStartupProgress(startupStage, startupElapsedMs);
 
   return (
