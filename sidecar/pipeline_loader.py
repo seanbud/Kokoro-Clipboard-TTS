@@ -1,4 +1,48 @@
+import os
+
 SUPPORTED_LANG_CODES = frozenset({"a", "b", "e", "f", "h", "i", "j", "p", "z"})
+
+
+def has_bundled_model(model_dir):
+    """Return True when bundled Kokoro weights and config exist locally."""
+    config_path = os.path.join(model_dir, "config.json")
+    model_path = os.path.join(model_dir, "kokoro-v1_0.pth")
+    return os.path.isfile(config_path) and os.path.isfile(model_path)
+
+
+def resolve_voice_source(model_dir, voice, *, allow_remote_fallback=True):
+    """Resolve a Kokoro voice ID to a local bundled `.pt` file when offline.
+
+    When `model_dir` contains bundled model weights (`config.json` and
+    `kokoro-v1_0.pth`) and a `voices/` directory, missing `.pt` files raise
+    `FileNotFoundError` instead of silently falling back to a Hugging Face
+    network download. Outside bundled offline mode, `allow_remote_fallback=True`
+    returns the raw voice ID so development runs without bundled weights can
+    still load voices from Hugging Face.
+    """
+    voice_name = str(voice or "").strip()
+    if not voice_name:
+        raise FileNotFoundError("Voice name must not be empty")
+    if (
+        voice_name in {".", ".."}
+        or "/" in voice_name
+        or "\\" in voice_name
+        or os.path.basename(voice_name) != voice_name
+    ):
+        raise FileNotFoundError(f"Invalid voice identifier '{voice_name}'")
+
+    voices_dir = os.path.join(model_dir, "voices")
+    bundled_voice = os.path.join(voices_dir, f"{voice_name}.pt")
+    if os.path.isfile(bundled_voice):
+        return bundled_voice
+
+    bundled_offline = has_bundled_model(model_dir) and os.path.isdir(voices_dir)
+    if bundled_offline or not allow_remote_fallback:
+        raise FileNotFoundError(
+            f"Bundled voice '{voice_name}' not found in {voices_dir}"
+        )
+
+    return voice_name
 
 
 def resolve_lang_code(voice=None, lang_code=None):

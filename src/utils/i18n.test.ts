@@ -74,4 +74,33 @@ describe("i18n and Brazilian Portuguese voice catalog", () => {
     expect(pt.tutorial.welcomeTitle).toBe("Bem-vindo ao Kokoro TTS");
     expect(pt.splash.ready).toBe("Pronto!");
   });
+
+  it("includes opt-in auto-capture warning copy and clipboard-first tutorial strings in EN and PT-BR", () => {
+    const en = getTranslations("en");
+    const pt = getTranslations("pt-BR");
+
+    expect(en.settings.autoCaptureTitle).toBe("Auto-Capture Selected Text (Windows)");
+    expect(en.settings.autoCaptureDescription).toContain("Off by default");
+    expect(en.settings.autoCaptureDescription).toContain("Ctrl+C");
+    expect(en.settings.autoCaptureDescription).toContain("terminal");
+    expect(en.settings.autoCaptureDescription).toContain("elevated windows");
+
+    expect(pt.settings.autoCaptureTitle).toBe("Capturar Seleção Automaticamente (Windows)");
+    expect(pt.settings.autoCaptureDescription).toContain("Desativado por padrão");
+    expect(pt.settings.autoCaptureDescription).toContain("Ctrl+C");
+    expect(pt.settings.autoCaptureDescription).toContain("terminais");
+    expect(pt.settings.autoCaptureDescription).toContain("janelas elevadas");
+
+    expect(en.tutorial.step2Title).toBe("Copy & press shortcut");
+    expect(en.tutorial.step2BeforeKey).toBe("Copy text to clipboard, then press");
+    expect(en.tutorial.step2AfterKey(true)).toBe("or choose Read Clipboard from the menu bar.");
+    expect(en.tutorial.step2AfterKey(false)).toContain("tray menu");
+    expect(en.tutorial.step2AfterKey(false)).toContain("Auto-Capture Selected Text");
+
+    expect(pt.tutorial.step2Title).toBe("Copie e pressione o atalho");
+    expect(pt.tutorial.step2BeforeKey).toBe("Copie um texto e pressione");
+    expect(pt.tutorial.step2AfterKey(true)).toBe("ou escolha Ler Área de Transferência na barra de menus.");
+    expect(pt.tutorial.step2AfterKey(false)).toContain("menu da bandeja");
+    expect(pt.tutorial.step2AfterKey(false)).toContain("Capturar Seleção Automaticamente");
+  });
 });

@@ -25,9 +25,11 @@ pub struct AppState {
 struct ClipboardPayload {
     text: Option<String>,
     html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_outcome: Option<String>,
 }
 
-fn read_clipboard_with_retry() -> Result<ClipboardPayload, String> {
+fn read_clipboard_with_retry(capture_outcome: Option<String>) -> Result<ClipboardPayload, String> {
     let mut last_error = String::new();
     for attempt in 0..4 {
         match arboard::Clipboard::new() {
@@ -35,7 +37,11 @@ fn read_clipboard_with_retry() -> Result<ClipboardPayload, String> {
                 let text = clipboard.get_text().ok();
                 let html = clipboard.get().html().ok();
                 if text.is_some() || html.is_some() {
-                    return Ok(ClipboardPayload { text, html });
+                    return Ok(ClipboardPayload {
+                        text,
+                        html,
+                        capture_outcome,
+                    });
                 }
                 last_error = "The clipboard does not contain readable text".into();
             }
@@ -56,10 +62,24 @@ async fn read_clipboard_payload(
 ) -> Result<ClipboardPayload, String> {
     let should_capture = capture_selection.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        if should_capture {
-            let _ = selection::copy_active_selection();
-        }
-        read_clipboard_with_retry()
+        let capture_outcome = if should_capture {
+            let outcome = selection::copy_active_selection();
+            match outcome {
+                selection::SelectionCaptureOutcome::Captured
+                | selection::SelectionCaptureOutcome::NoChange
+                | selection::SelectionCaptureOutcome::UnsupportedPlatform => {}
+                selection::SelectionCaptureOutcome::OwnWindowForeground
+                | selection::SelectionCaptureOutcome::ForegroundChanged
+                | selection::SelectionCaptureOutcome::PartialSendInput { .. }
+                | selection::SelectionCaptureOutcome::ConcurrentClipboardChange => {
+                    eprintln!("[Kokoro] Selection capture aborted: {outcome:?}");
+                }
+            }
+            Some(outcome.as_str().to_string())
+        } else {
+            Some("skipped".into())
+        };
+        read_clipboard_with_retry(capture_outcome)
     })
     .await
     .map_err(|error| format!("Clipboard read task failed: {error}"))?
@@ -377,7 +397,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "read_clipboard" => {
                 let _ = app.emit(
                     "shortcut-triggered",
-                    serde_json::json!({ "captureSelection": false }),
+                    serde_json::json!({ "source": "tray", "captureSelection": false }),
                 );
             }
             "settings" => {
@@ -573,7 +593,7 @@ pub fn run() {
                         if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                             let _ = handle_for_shortcut.emit(
                                 "shortcut-triggered",
-                                serde_json::json!({ "captureSelection": true }),
+                                serde_json::json!({ "source": "global-shortcut", "captureSelection": true }),
                             );
                         }
                     })

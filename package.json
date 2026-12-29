@@ -1,7 +1,7 @@
 {
   "name": "kokoro-clipboard-tts",
   "private": true,
-  "version": "0.8.4",
+  "version": "0.8.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,8 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tauri": "tauri",
-    "tauri:build:local": "tauri build --config src-tauri/tauri.local.conf.json"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.2.2",
@@ -35,7 +34,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^4.6.0",
     "jsdom": "^27.0.1",
-    "sharp": "^0.35.6",
+    "sharp": "^0.34.5",
     "typescript": "~5.8.3",
     "vite": "^7.0.4",
     "vitest": "^4.1.0"

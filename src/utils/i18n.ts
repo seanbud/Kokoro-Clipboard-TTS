@@ -148,6 +148,9 @@ export const UI_STRINGS = {
       skipCodeBlocksTitle: "Skip Code Blocks",
       skipCodeBlocksDescription:
         "Always announces the block. When enabled, says “Code block skipped” instead of reading it.",
+      autoCaptureTitle: "Auto-Capture Selected Text (Windows)",
+      autoCaptureDescription:
+        "Off by default. When enabled, pressing the global shortcut sends Ctrl+C to the active app before reading. This overwrites the clipboard, can interrupt running terminal commands, and may not work in every app (such as elevated windows).",
       globalShortcutLabel: "Global Shortcut",
       pressKeys: "Press keys...",
       resetButton: "Reset",
@@ -217,13 +220,12 @@ export const UI_STRINGS = {
       step1Title: "Find the tray icon",
       step1Description: (isMac: boolean) =>
         `Kokoro lives in your ${isMac ? "menu bar" : "system tray"} at the ${isMac ? "top" : "bottom"}-right.`,
-      step2Title: (isMac: boolean) =>
-        isMac ? "Copy & press shortcut" : "Select & press shortcut",
-      step2BeforeKey: (isMac: boolean) =>
+      step2Title: "Copy & press shortcut",
+      step2BeforeKey: "Copy text to clipboard, then press",
+      step2AfterKey: (isMac: boolean) =>
         isMac
-          ? "Copy text to clipboard, then press"
-          : "Select any text (or copy it) and press",
-      step2AfterKey: "or choose Read Clipboard from the tray menu.",
+          ? "or choose Read Clipboard from the menu bar."
+          : "or choose Read Clipboard from the tray menu. (Optional: enable Auto-Capture Selected Text in Settings on Windows.)",
       step3Title: "Control playback",
       step3Description:
         "A small pill widget will appear near your cursor. Use it to play/stop or change speed.",
@@ -253,6 +255,9 @@ export const UI_STRINGS = {
       skipCodeBlocksTitle: "Pular Blocos de Código",
       skipCodeBlocksDescription:
         "Sempre anuncia o bloco. Quando ativado, diz “Bloco de código pulado” em vez de ler o código.",
+      autoCaptureTitle: "Capturar Seleção Automaticamente (Windows)",
+      autoCaptureDescription:
+        "Desativado por padrão. Quando ativado, o atalho global envia Ctrl+C para a janela ativa antes de ler. Isso altera a área de transferência, pode interromper comandos em terminais e pode não funcionar em todos os aplicativos (como janelas elevadas).",
       globalShortcutLabel: "Atalho Global",
       pressKeys: "Pressione as teclas...",
       resetButton: "Redefinir",
@@ -322,13 +327,12 @@ export const UI_STRINGS = {
       step1Title: "Encontre o ícone na bandeja",
       step1Description: (isMac: boolean) =>
         `O Kokoro fica na sua ${isMac ? "barra de menus no canto superior direito" : "bandeja do sistema no canto inferior direito"}.`,
-      step2Title: (isMac: boolean) =>
-        isMac ? "Copie e pressione o atalho" : "Selecione e pressione o atalho",
-      step2BeforeKey: (isMac: boolean) =>
+      step2Title: "Copie e pressione o atalho",
+      step2BeforeKey: "Copie um texto e pressione",
+      step2AfterKey: (isMac: boolean) =>
         isMac
-          ? "Copie um texto e pressione"
-          : "Selecione qualquer texto (ou copie) e pressione",
-      step2AfterKey: "ou escolha Ler Área de Transferência no menu da bandeja.",
+          ? "ou escolha Ler Área de Transferência na barra de menus."
+          : "ou escolha Ler Área de Transferência no menu da bandeja. (Opcional: ative Capturar Seleção Automaticamente nas Configurações no Windows.)",
       step3Title: "Controle a reprodução",
       step3Description:
         "Uma pequena cápsula flutuante aparecerá perto do cursor. Use-a para pausar, parar ou mudar a velocidade.",

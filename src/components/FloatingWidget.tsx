@@ -37,6 +37,12 @@ import {
   normalizeAppLanguage,
   type AppLanguage,
 } from "../utils/i18n";
+import {
+  DEFAULT_AUTO_CAPTURE_SELECTION,
+  normalizeAutoCaptureSelection,
+  shouldCaptureSelection,
+  type ShortcutTriggerPayload,
+} from "../utils/selectionCapture";
 
 // ─── Speed Notches ───────────────────────────────────────────────────────────
 // Range: 0.5x – 2.0x in 0.1 increments (16 notches).
@@ -50,12 +56,9 @@ const DEFAULT_SPEED_INDEX = 5; // 1.0x
 const FIRST_AUDIO_HISTORY_KEY = "first-audio-history-v2";
 const DEFAULT_BACKEND_ID = "kokoro-pytorch-cpu";
 
-type ShortcutTriggerPayload = {
-  captureSelection?: boolean;
-};
-
 type ReaderSettingsUpdate = {
   skipCodeBlocks?: boolean;
+  autoCaptureSelection?: boolean;
   language?: string;
   voice?: string;
 };
@@ -116,6 +119,7 @@ export default function FloatingWidget() {
   const firstAudioContextRef = useRef<FirstAudioContext | null>(null);
   const firstAudioHistoryRef = useRef<FirstAudioSample[]>([]);
   const skipCodeBlocksRef = useRef(false);
+  const autoCaptureSelectionRef = useRef(DEFAULT_AUTO_CAPTURE_SELECTION);
   const languageRef = useRef<AppLanguage>(language);
   const voiceRef = useRef<string>(DEFAULT_VOICE_EN);
   const replaySegmentIdRef = useRef<string | null>(null);
@@ -139,6 +143,7 @@ export default function FloatingWidget() {
       const saved = await store.get<number>("tts-speed-index");
       const savedFirstAudioHistory = await store.get<FirstAudioSample[]>(FIRST_AUDIO_HISTORY_KEY);
       const savedSkipCodeBlocks = await store.get<boolean>("skip-code-blocks");
+      const savedAutoCapture = await store.get<unknown>("auto-capture-selection");
       const savedLang = await store.get<string>("language");
       const resolvedLang = savedLang ? normalizeAppLanguage(savedLang) : detectSystemAppLanguage();
       languageRef.current = resolvedLang;
@@ -148,6 +153,7 @@ export default function FloatingWidget() {
       if (typeof savedSkipCodeBlocks === "boolean") {
         skipCodeBlocksRef.current = savedSkipCodeBlocks;
       }
+      autoCaptureSelectionRef.current = normalizeAutoCaptureSelection(savedAutoCapture);
       if (Array.isArray(savedFirstAudioHistory)) {
         firstAudioHistoryRef.current = savedFirstAudioHistory.filter(
           (sample) => (
@@ -174,6 +180,9 @@ export default function FloatingWidget() {
     const unlistenSettings = listen<ReaderSettingsUpdate>("settings-updated", (event) => {
       if (typeof event.payload.skipCodeBlocks === "boolean") {
         skipCodeBlocksRef.current = event.payload.skipCodeBlocks;
+      }
+      if (typeof event.payload.autoCaptureSelection === "boolean") {
+        autoCaptureSelectionRef.current = event.payload.autoCaptureSelection;
       }
       if (typeof event.payload.language === "string") {
         const nextLang = normalizeAppLanguage(event.payload.language);
@@ -332,7 +341,12 @@ export default function FloatingWidget() {
   useEffect(() => {
     const unlisten = listen<ShortcutTriggerPayload | null>("shortcut-triggered", async (event) => {
       try {
-        const captureSelection = event.payload?.captureSelection ?? false;
+        const isWindows = !navigator.userAgent.includes("Mac");
+        const captureSelection = shouldCaptureSelection({
+          payload: event.payload,
+          autoCaptureEnabled: autoCaptureSelectionRef.current,
+          isWindows,
+        });
         const clipboardPayload = await invoke<ClipboardPayload>("read_clipboard_payload", {
           captureSelection,
         });

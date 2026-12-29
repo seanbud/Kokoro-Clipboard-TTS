@@ -19,6 +19,10 @@ import {
 } from "../utils/updateProgress";
 import { getPlatformDefaultShortcut } from "../utils/shortcuts";
 import {
+  DEFAULT_AUTO_CAPTURE_SELECTION,
+  normalizeAutoCaptureSelection,
+} from "../utils/selectionCapture";
+import {
   DEFAULT_VOICE_EN,
   DEFAULT_VOICE_PT_BR,
   detectSystemAppLanguage,
@@ -51,13 +55,17 @@ async function applyGlobalShortcut(shortcut: string, enabled: boolean) {
   if (enabled) {
     await register(shortcut, (event) => {
       if (event.state === "Pressed") {
-        void emit("shortcut-triggered", { captureSelection: true });
+        void emit("shortcut-triggered", {
+          source: "global-shortcut",
+          captureSelection: true,
+        });
       }
     });
   }
 }
 
 export default function SettingsWindow() {
+  const isMac = navigator.userAgent.includes("Mac");
   const [language, setLanguage] = useState<AppLanguage>(() => detectSystemAppLanguage());
   const [voice, setVoice] = useState(DEFAULT_VOICE);
   const [shortcut, setShortcut] = useState(getPlatformDefaultShortcut());
@@ -66,6 +74,7 @@ export default function SettingsWindow() {
   const [saved, setSaved] = useState(false);
   const [volume, setVolume] = useState(1.0);
   const [skipCodeBlocks, setSkipCodeBlocks] = useState(false);
+  const [autoCaptureSelection, setAutoCaptureSelection] = useState(DEFAULT_AUTO_CAPTURE_SELECTION);
   const [voicePreviewState, setVoicePreviewState] = useState<VoicePreviewState>("idle");
   const [voicePreviewError, setVoicePreviewError] = useState("");
   const voicePreviewRequestIdRef = useRef<string | null>(null);
@@ -145,6 +154,8 @@ export default function SettingsWindow() {
       }
       const skipCode = await store.get<boolean>("skip-code-blocks");
       if (typeof skipCode === "boolean") setSkipCodeBlocks(skipCode);
+      const savedAutoCapture = await store.get<unknown>("auto-capture-selection");
+      setAutoCaptureSelection(normalizeAutoCaptureSelection(savedAutoCapture));
     })();
   }, []);
 
@@ -315,9 +326,15 @@ export default function SettingsWindow() {
     await store.set("shortcut-enabled", shortcutEnabled);
     await store.set("volume", volume);
     await store.set("skip-code-blocks", skipCodeBlocks);
+    await store.set("auto-capture-selection", autoCaptureSelection);
     await store.save();
     await invoke("set_app_language", { language }).catch(() => {});
-    await emit("settings-updated", { skipCodeBlocks, language, voice });
+    await emit("settings-updated", {
+      skipCodeBlocks,
+      autoCaptureSelection,
+      language,
+      voice,
+    });
 
     try {
       await applyGlobalShortcut(shortcut, shortcutEnabled);
@@ -327,7 +344,7 @@ export default function SettingsWindow() {
 
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
-  }, [language, voice, shortcut, shortcutEnabled, volume, skipCodeBlocks]);
+  }, [language, voice, shortcut, shortcutEnabled, volume, skipCodeBlocks, autoCaptureSelection]);
 
   // ── Key recorder ──
   const handleKeyRecord = useCallback((e: React.KeyboardEvent) => {
@@ -514,6 +531,30 @@ export default function SettingsWindow() {
             />
           </button>
         </div>
+
+        {/* Auto-capture selected text (Windows opt-in) */}
+        {!isMac && (
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-sm text-white/70">{t.autoCaptureTitle}</div>
+              <p className="mt-1 text-[11px] leading-relaxed text-white/35">
+                {t.autoCaptureDescription}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoCaptureSelection}
+              aria-label={t.autoCaptureTitle}
+              onClick={() => setAutoCaptureSelection(!autoCaptureSelection)}
+              className={`mt-0.5 w-10 h-5 shrink-0 rounded-full transition-smooth relative ${autoCaptureSelection ? "bg-[#8AB4F8]" : "bg-white/10"}`}
+            >
+              <span
+                className={`absolute top-0.5 w-4 h-4 rounded-full shadow-sm transition-smooth ${autoCaptureSelection ? "left-5.5 bg-[#202124]" : "left-0.5 bg-white/40"}`}
+              />
+            </button>
+          </div>
+        )}
 
         {/* Global Shortcut */}
         <div className="space-y-2">
