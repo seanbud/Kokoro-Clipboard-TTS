@@ -27,11 +27,12 @@ Reads your clipboard aloud with [**Kokoro-82M**](https://github.com/hexgrad/koko
 
 | Feature | Description |
 |---|---|
-| **Global Hotkey** | Select text anywhere → press `Win+Shift+Q` on Windows or `Control+Option+R` on macOS → hear it read aloud |
+| **Global Hotkey** | Copy text (`Ctrl+C` on Windows, `Cmd+C` on macOS) → press `Win+Shift+Q` on Windows or `Control+Option+R` on macOS → hear it read aloud |
+| **Optional Windows Auto-Capture (Opt-In)** | On Windows, you can opt in to **Auto-Capture Selected Text** in Settings (off by default) to read highlighted text without manually pressing `Ctrl+C`. Note: it sends `Ctrl+C` to the foreground app, modifies the clipboard, can interrupt running commands in terminals, and cannot work in every app (such as elevated/admin windows or apps that ignore `Ctrl+C`); macOS remains clipboard-only |
 | **Floating Reader** | A minimal, always-on-top widget appears near your cursor with Play/Pause, Stop, replay-current-sentence, and Speed controls |
 | **Live Speed Control** | Click or scroll to adjust active speech from 0.5×–2.0× without changing pitch; 0.75×–1.5× is the quality-first range |
 | **Speech-Aware Reading** | Preserves headings, paragraphs, lists, and useful line breaks; handles common shorthand, dates, money, links, paths, and code intentionally |
-| **28 Voice Presets** | Choose from Kokoro's full voice library (default: Fenrir) |
+| **31 Voice Presets & Multi-Language (EN + PT-BR)** | 28 English voices (US/UK, default: Fenrir) + 3 Brazilian Portuguese voices (`pf_dora`, `pm_alex`, `pm_santa`), plus English and Portuguese (Brazil) app interface language selection in Settings and the system tray |
 | **Voice Preview** | Audition the selected voice and volume directly in Settings before saving |
 | **System Tray** | Runs headless — choose **Read Clipboard** from the tray/menu-bar menu as an alternative to the hotkey |
 | **Auto-Updater** | Checks the signed release channel and offers download, install, and restart controls in Settings |

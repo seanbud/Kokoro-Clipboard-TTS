@@ -213,6 +213,27 @@ describe("speech planner", () => {
   it("returns no segments for empty input", () => {
     expect(planTextForTTS(" \n\n ")).toEqual([]);
   });
+
+  it("normalizes dates, BRL currency, percentages, and code blocks in Brazilian Portuguese", () => {
+    const segments = planTextForTTS(
+      "Em 2026-11-29 o plano custa R$ 15,50 com 20,5% de desconto na v1.2.",
+      { language: "pt-BR" },
+    );
+
+    expect(segments.map((segment) => segment.spokenText)).toEqual([
+      "Em 29 de novembro de 2026 o plano custa 15 reais e 50 centavos com 20 vírgula 5 por cento de desconto na versão 1 ponto 2.",
+    ]);
+
+    const skippedCode = planTextForTTS("Antes.\n```ts\nstream.write(chunk);\n```\nDepois.", {
+      language: "pt-BR",
+      skipCodeBlocks: true,
+    });
+    expect(skippedCode.map((segment) => segment.spokenText)).toEqual([
+      "Antes.",
+      "Bloco de código pulado.",
+      "Depois.",
+    ]);
+  });
 });
 
 describe("sentence replay planning", () => {

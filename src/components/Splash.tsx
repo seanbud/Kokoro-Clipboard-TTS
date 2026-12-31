@@ -11,15 +11,37 @@ import {
   estimatedStartupProgress,
   type StartupStage,
 } from "../utils/startupProgress";
+import {
+  detectSystemAppLanguage,
+  getTranslations,
+  normalizeAppLanguage,
+  type AppLanguage,
+} from "../utils/i18n";
 
 export default function Splash() {
-  const [status, setStatus] = useState("Initializing...");
+  const [language, setLanguage] = useState<AppLanguage>(() => detectSystemAppLanguage());
   const [dots, setDots] = useState("");
   const [logPath, setLogPath] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [startupStage, setStartupStage] = useState<StartupStage>("starting");
   const [startupElapsedMs, setStartupElapsedMs] = useState(0);
+  const [hasStartedEvent, setHasStartedEvent] = useState(false);
+  const t = getTranslations(language).splash;
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const store = await load("settings.json", { defaults: {}, autoSave: false });
+        const savedLang = await store.get<string>("language");
+        const resolved = savedLang ? normalizeAppLanguage(savedLang) : detectSystemAppLanguage();
+        setLanguage(resolved);
+        void invoke("set_app_language", { language: resolved }).catch(() => {});
+      } catch {
+        // Keep fallback language if store is unavailable.
+      }
+    })();
+  }, []);
 
   // Read the version from the packaged app metadata so this always reflects
   // the build the user actually launched.
@@ -77,8 +99,8 @@ export default function Splash() {
     const onReady = () => {
       if (readyHandled || !active) return;
       readyHandled = true;
+      setHasStartedEvent(true);
       setStartupStage("ready");
-      setStatus("Ready!");
       setTimeout(() => { if (active) handleReady(); }, 1800);
     };
 
@@ -87,20 +109,17 @@ export default function Splash() {
       if (!active) return;
       const s = event.payload;
       console.log("[Splash] sidecar-status event:", s);
+      setHasStartedEvent(true);
       if (s === "ready") {
         onReady();
       } else if (s === "starting") {
         setStartupStage("starting");
-        setStatus("Starting TTS Engine");
       } else if (s === "loading-model") {
         setStartupStage("loading-model");
-        setStatus("Loading Speech Model");
       } else if (s === "warming-engine") {
         setStartupStage("warming-engine");
-        setStatus("Warming Up Voice");
       } else if (s.startsWith("error")) {
         setStartupStage("error");
-        setStatus("Engine Error");
         handleEngineError();
       }
     });
@@ -109,8 +128,8 @@ export default function Splash() {
     invoke("start_sidecar").catch((e) => {
       console.error("[Splash] Failed to start sidecar:", e);
       if (active) {
+        setHasStartedEvent(true);
         setStartupStage("error");
-        setStatus("Engine Error");
         handleEngineError();
       }
     });
@@ -124,8 +143,8 @@ export default function Splash() {
           clearInterval(pollInterval);
           onReady();
         } else if (s === "starting") {
+          setHasStartedEvent(true);
           setStartupStage("starting");
-          setStatus("Starting TTS Engine");
         }
       });
     }, 1000);
@@ -190,7 +209,19 @@ export default function Splash() {
     }
   };
 
-  const isError = status.includes("Error");
+  const isError = startupStage === "error";
+  const isReady = startupStage === "ready";
+  const status = !hasStartedEvent
+    ? t.initializing
+    : startupStage === "ready"
+      ? t.ready
+      : startupStage === "loading-model"
+        ? t.loadingModel
+        : startupStage === "warming-engine"
+          ? t.warmingVoice
+          : startupStage === "error"
+            ? t.engineError
+            : t.startingEngine;
   const startupProgress = estimatedStartupProgress(startupStage, startupElapsedMs);
 
   return (
@@ -246,15 +277,15 @@ export default function Splash() {
             key={status}
             className={`
               text-[11px] uppercase tracking-widest font-bold min-h-[1.5rem] animate-text-update
-              ${status.includes("Ready") ? "text-emerald-400" : isError ? "text-red-400" : "text-white/40"}
+              ${isReady ? "text-emerald-400" : isError ? "text-red-400" : "text-white/40"}
             `}
             data-tauri-drag-region
           >
-            {status}{status.includes("Ready") || isError ? "" : dots}
+            {status}{isReady || isError ? "" : dots}
           </div>
 
           {!isError && (
-            <div className="mx-auto mt-1.5 w-44" aria-label="TTS engine startup progress">
+            <div className="mx-auto mt-1.5 w-44" aria-label={t.progressAriaLabel}>
               <div className="h-1 overflow-hidden rounded-full bg-white/[0.06]" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={startupProgress}>
                 <div
                   className={`h-full rounded-full transition-[width] duration-500 ${startupStage === "ready" ? "bg-emerald-400" : "bg-[#8AB4F8]"}`}
@@ -263,11 +294,11 @@ export default function Splash() {
               </div>
               <p className="mt-1.5 min-h-3 text-[9px] leading-3 text-white/25" data-tauri-drag-region>
                 {startupStage === "starting" && startupElapsedMs >= 10_000
-                  ? `Preparing the offline engine · ${Math.floor(startupElapsedMs / 1_000)}s`
+                  ? t.preparingOfflineEngine(Math.floor(startupElapsedMs / 1_000))
                   : startupStage === "loading-model"
-                    ? "The engine is unpacked; loading its local model."
+                    ? t.unpackedLoadingModel
                     : startupStage === "warming-engine"
-                      ? "Almost ready."
+                      ? t.almostReady
                       : ""}
               </p>
             </div>
@@ -277,7 +308,7 @@ export default function Splash() {
           {isError && logPath && (
             <div className="mt-4 space-y-2 pointer-events-auto">
               <p className="text-[10px] text-white/40 leading-relaxed">
-                A log file was saved. Share it to help diagnose the issue:
+                {t.logSavedHint}
               </p>
               <div className="flex items-center gap-1.5 bg-white/5 rounded-lg px-2 py-1.5 border border-white/10">
                 <span className="flex-1 text-[9px] text-white/50 font-mono truncate text-left" title={logPath}>
@@ -287,14 +318,14 @@ export default function Splash() {
                   onClick={handleCopyPath}
                   className="shrink-0 text-[9px] font-bold px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/60 hover:text-white transition-smooth cursor-pointer"
                 >
-                  {copied ? "✓" : "Copy"}
+                  {copied ? "✓" : t.copyButton}
                 </button>
               </div>
               <button
                 onClick={handleOpenFolder}
                 className="w-full text-[10px] font-semibold py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/50 hover:text-white/80 transition-smooth cursor-pointer"
               >
-                Open Log Folder
+                {t.openLogFolderButton}
               </button>
             </div>
           )}

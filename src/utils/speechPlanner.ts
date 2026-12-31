@@ -18,8 +18,11 @@ export type SpeechSegment = {
   sourceEnd: number;
 };
 
+export type SpeechLanguage = "en" | "pt-BR";
+
 export type SpeechPlannerOptions = {
   skipCodeBlocks?: boolean;
+  language?: SpeechLanguage;
 };
 
 export function replayPlanFromSegment(
@@ -100,6 +103,21 @@ const MONTH_NAMES = [
   "October",
   "November",
   "December",
+];
+
+const MONTH_NAMES_PT_BR = [
+  "janeiro",
+  "fevereiro",
+  "março",
+  "abril",
+  "maio",
+  "junho",
+  "julho",
+  "agosto",
+  "setembro",
+  "outubro",
+  "novembro",
+  "dezembro",
 ];
 
 function sourceLines(input: string): SourceLine[] {
@@ -349,18 +367,41 @@ function boundRange(
   return ranges;
 }
 
-function speakDecimal(value: string): string {
+function speakDecimal(value: string, language: SpeechLanguage = "en"): string {
+  if (language === "pt-BR") {
+    const normalized = value.includes(",") && !value.includes(".")
+      ? value.replace(/\./g, "")
+      : value.replace(/,/g, "");
+    const [whole, fraction] = normalized.split(/[.,]/);
+    return fraction === undefined ? whole : `${whole} vírgula ${fraction.split("").join(" ")}`;
+  }
   const [whole, fraction] = value.replace(/,/g, "").split(".");
   return fraction === undefined ? whole : `${whole} point ${fraction.split("").join(" ")}`;
 }
 
-function speakCurrency(dollars: string, cents?: string): string {
+function speakCurrency(dollars: string, cents?: string, language: SpeechLanguage = "en"): string {
   const amount = dollars.replace(/,/g, "");
+  if (language === "pt-BR") {
+    const dollarUnit = amount === "1" ? "dólar" : "dólares";
+    if (!cents || Number(cents) === 0) return `${amount} ${dollarUnit}`;
+    const normalizedCents = cents.padEnd(2, "0").slice(0, 2);
+    const centUnit = normalizedCents === "01" ? "centavo" : "centavos";
+    return `${amount} ${dollarUnit} e ${Number(normalizedCents)} ${centUnit}`;
+  }
   const dollarUnit = amount === "1" ? "dollar" : "dollars";
   if (!cents || Number(cents) === 0) return `${amount} ${dollarUnit}`;
   const normalizedCents = cents.padEnd(2, "0").slice(0, 2);
   const centUnit = normalizedCents === "01" ? "cent" : "cents";
   return `${amount} ${dollarUnit} and ${Number(normalizedCents)} ${centUnit}`;
+}
+
+function speakBrlCurrency(reais: string, centavos?: string): string {
+  const amount = reais.replace(/\./g, "");
+  const realUnit = amount === "1" ? "real" : "reais";
+  if (!centavos || Number(centavos) === 0) return `${amount} ${realUnit}`;
+  const normalizedCentavos = centavos.padEnd(2, "0").slice(0, 2);
+  const centUnit = normalizedCentavos === "01" ? "centavo" : "centavos";
+  return `${amount} ${realUnit} e ${Number(normalizedCentavos)} ${centUnit}`;
 }
 
 function speakTime(
@@ -376,67 +417,102 @@ function speakTime(
   return `${Number(hour)} ${spokenMinutes} ${period.toUpperCase()} M${sentencePeriod}`;
 }
 
-function speakUrl(value: string): string {
+function speakUrl(value: string, language: SpeechLanguage = "en"): string {
+  const dotWord = language === "pt-BR" ? " ponto " : " dot ";
+  const slashWord = language === "pt-BR" ? " barra " : " slash ";
   return value
     .replace(/^https?:\/\/(?:www\.)?/i, "")
     .replace(/[?#].*$/, "")
-    .replace(/\./g, " dot ")
-    .replace(/\//g, " slash ")
+    .replace(/\./g, dotWord)
+    .replace(/\//g, slashWord)
     .replace(/[-_]+/g, " ");
 }
 
-function speakEmail(value: string): string {
+function speakEmail(value: string, language: SpeechLanguage = "en"): string {
+  const atWord = language === "pt-BR" ? " arroba " : " at ";
+  const dotWord = language === "pt-BR" ? " ponto " : " dot ";
   return value
-    .replace("@", " at ")
-    .replace(/\./g, " dot ")
+    .replace("@", atWord)
+    .replace(/\./g, dotWord)
     .replace(/[_-]+/g, " ");
 }
 
-function speakPath(value: string): string {
-  return `path ${value
+function speakPath(value: string, language: SpeechLanguage = "en"): string {
+  const pathWord = language === "pt-BR" ? "caminho" : "path";
+  const dotWord = language === "pt-BR" ? "ponto" : "dot";
+  const slashWord = language === "pt-BR" ? " barra " : " slash ";
+  return `${pathWord} ${value
     .replace(/^\/+/, "")
     .replace(/\.([A-Za-z]{1,5})\b/g, (_match, extension: string) => (
-      ` dot ${extension.toUpperCase().split("").join(" ")}`
+      ` ${dotWord} ${extension.toUpperCase().split("").join(" ")}`
     ))
-    .replace(/\//g, " slash ")
+    .replace(/\//g, slashWord)
     .replace(/[_-]+/g, " ")}`;
 }
 
-function normalizeInlineMarkup(text: string): string {
-  return text
+function normalizeInlineMarkup(text: string, language: SpeechLanguage = "en"): string {
+  const isPt = language === "pt-BR";
+  let normalized = text
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, (_match, code: string) => normalizeCodeForSpeech(code))
+    .replace(/`([^`]*)`/g, (_match, code: string) => normalizeCodeForSpeech(code, language))
     .replace(/(\*{1,3}|_{1,3})(.*?)\1/g, "$2")
     .replace(/~~(.*?)~~/g, "$1")
     .replace(/<[^>]*>/g, "")
-    .replace(/\bhttps?:\/\/[^\s<>()]*[A-Za-z0-9/#]/gi, speakUrl)
-    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, speakEmail)
-    .replace(/\/(?:Users|home|var|tmp|etc)\/[A-Za-z0-9._~/-]*[A-Za-z0-9_~-]/g, speakPath)
+    .replace(/\bhttps?:\/\/[^\s<>()]*[A-Za-z0-9/#]/gi, (url) => speakUrl(url, language))
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, (email) => speakEmail(email, language))
+    .replace(/\/(?:Users|home|var|tmp|etc)\/[A-Za-z0-9._~/-]*[A-Za-z0-9_~-]/g, (p) => speakPath(p, language))
     .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_match, year: string, month: string, day: string) => {
+      if (isPt) {
+        const monthName = MONTH_NAMES_PT_BR[Number(month) - 1];
+        return monthName ? `${Number(day)} de ${monthName} de ${year}` : _match;
+      }
       const monthName = MONTH_NAMES[Number(month) - 1];
       return monthName ? `${monthName} ${Number(day)}, ${year}` : _match;
-    })
-    .replace(/\b(\d{1,2}):(\d{2})\s*([ap])\.?m\.?(?=[\s,;:!?)]|$)/gi, speakTime)
-    .replace(/\$(\d[\d,]*)(?:\.(\d{1,2}))?/g, (_match, dollars: string, cents?: string) => (
-      speakCurrency(dollars, cents)
-    ))
-    .replace(/\bv(\d+(?:\.\d+){1,3})\b/gi, (_match, version: string) => (
-      `version ${version.split(".").join(" point ")}`
-    ))
-    .replace(/\b(\d+\.\d+)x\b/gi, (_match, multiplier: string) => (
-      `${speakDecimal(multiplier)} times`
-    ))
-    .replace(/\b(\d+(?:\.\d+)?)%/g, (_match, percentage: string) => (
-      `${speakDecimal(percentage)} percent`
-    ))
-    .replace(/\bok\b/gi, "Okay")
-    .replace(/\b(?:afaik|asap|brb|btw|fyi|idk|iirc|imo|irl|lol|omg|tbh)\b/gi, (match) => (
-      SPOKEN_SHORTHAND[match.toLowerCase()]
-    ))
-    .replace(/\b(?:AI|API|CPU|GPU|HTML|HTTPS?|JSON|PDF|TTS|UI|URL|US)\b/g, (match) => (
-      PROSE_INITIALISMS[match]
-    ))
+    });
+
+  if (isPt) {
+    normalized = normalized
+      .replace(/R\$\s*(\d[\d.]*)(?:,(\d{1,2}))?/g, (_match, reais: string, centavos?: string) => (
+        speakBrlCurrency(reais, centavos)
+      ))
+      .replace(/\$(\d[\d,]*)(?:\.(\d{1,2}))?/g, (_match, dollars: string, cents?: string) => (
+        speakCurrency(dollars, cents, "pt-BR")
+      ))
+      .replace(/\bv(\d+(?:\.\d+){1,3})\b/gi, (_match, version: string) => (
+        `versão ${version.split(".").join(" ponto ")}`
+      ))
+      .replace(/\b(\d+[.,]\d+)x\b/gi, (_match, multiplier: string) => (
+        `${speakDecimal(multiplier, "pt-BR")} vezes`
+      ))
+      .replace(/\b(\d+(?:[.,]\d+)?)%/g, (_match, percentage: string) => (
+        `${speakDecimal(percentage, "pt-BR")} por cento`
+      ));
+  } else {
+    normalized = normalized
+      .replace(/\b(\d{1,2}):(\d{2})\s*([ap])\.?m\.?(?=[\s,;:!?)]|$)/gi, speakTime)
+      .replace(/\$(\d[\d,]*)(?:\.(\d{1,2}))?/g, (_match, dollars: string, cents?: string) => (
+        speakCurrency(dollars, cents, "en")
+      ))
+      .replace(/\bv(\d+(?:\.\d+){1,3})\b/gi, (_match, version: string) => (
+        `version ${version.split(".").join(" point ")}`
+      ))
+      .replace(/\b(\d+\.\d+)x\b/gi, (_match, multiplier: string) => (
+        `${speakDecimal(multiplier, "en")} times`
+      ))
+      .replace(/\b(\d+(?:\.\d+)?)%/g, (_match, percentage: string) => (
+        `${speakDecimal(percentage, "en")} percent`
+      ))
+      .replace(/\bok\b/gi, "Okay")
+      .replace(/\b(?:afaik|asap|brb|btw|fyi|idk|iirc|imo|irl|lol|omg|tbh)\b/gi, (match) => (
+        SPOKEN_SHORTHAND[match.toLowerCase()]
+      ))
+      .replace(/\b(?:AI|API|CPU|GPU|HTML|HTTPS?|JSON|PDF|TTS|UI|URL|US)\b/g, (match) => (
+        PROSE_INITIALISMS[match]
+      ));
+  }
+
+  return normalized
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -463,9 +539,36 @@ function speakCodeIdentifier(identifier: string): string {
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
 }
 
-export function normalizeCodeForSpeech(codeLine: string): string {
+export function normalizeCodeForSpeech(
+  codeLine: string,
+  language: SpeechLanguage = "en",
+): string {
   let spoken = codeLine.trim();
   if (!spoken) return "";
+  if (language === "pt-BR") {
+    spoken = spoken
+      .replace(/^\/\/\s*/, "Comentário, ")
+      .replace(/^#\s*/, "Comentário, ")
+      .replace(/[A-Za-z_$][\w$]*/g, speakCodeIdentifier)
+      .replace(/!==/g, " estritamente diferente de ")
+      .replace(/===/g, " estritamente igual a ")
+      .replace(/!=/g, " diferente de ")
+      .replace(/==/g, " igual a ")
+      .replace(/=>/g, " mapeia para ")
+      .replace(/>=/g, " maior ou igual a ")
+      .replace(/<=/g, " menor ou igual a ")
+      .replace(/&&/g, " e ")
+      .replace(/\|\|/g, " ou ")
+      .replace(/(?<=[A-Za-z_$])\.(?=[A-Za-z_$])/g, " ponto ")
+      .replace(/=/g, " igual a ")
+      .replace(/\+/g, " mais ")
+      .replace(/\*/g, " vezes ")
+      .replace(/\//g, " barra ")
+      .replace(/[()[\]{};,:'"`]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return spoken;
+  }
   spoken = spoken
     .replace(/^\/\/\s*/, "Comment, ")
     .replace(/^#\s*/, "Comment, ")
@@ -495,14 +598,16 @@ function codeSegments(
   block: SpeechBlock,
   firstId: number,
   skipCodeBlocks: boolean,
+  language: SpeechLanguage = "en",
 ): SpeechSegment[] {
+  const isPt = language === "pt-BR";
   const sourceStart = block.lines[0].start;
   const sourceEnd = block.lines[block.lines.length - 1].end;
   if (skipCodeBlocks) {
     return [{
       id: `segment-${firstId}`,
       sourceText: input.slice(sourceStart, sourceEnd),
-      spokenText: "Code block skipped.",
+      spokenText: isPt ? "Bloco de código pulado." : "Code block skipped.",
       kind: "code",
       pauseAfterMs: FINAL_PAUSE_MS.code,
       sourceStart,
@@ -515,7 +620,7 @@ function codeSegments(
   const segments: SpeechSegment[] = [{
     id: `segment-${firstId}`,
     sourceText: input.slice(block.lines[0].start, block.lines[0].end),
-    spokenText: "Code block.",
+    spokenText: isPt ? "Bloco de código." : "Code block.",
     kind: "code",
     pauseAfterMs: 220,
     sourceStart: block.lines[0].start,
@@ -523,7 +628,7 @@ function codeSegments(
   }];
 
   for (const line of bodyLines) {
-    const spokenLine = normalizeCodeForSpeech(line.text);
+    const spokenLine = normalizeCodeForSpeech(line.text, language);
     if (!spokenLine) continue;
     const chunks = boundRange(spokenLine, 0, spokenLine.length, MAX_SPEECH_SEGMENT_CHARS);
     for (const [start, end] of chunks) {
@@ -545,7 +650,7 @@ function codeSegments(
   segments.push({
     id: `segment-${firstId + segments.length}`,
     sourceText: input.slice(closingLine.start, closingLine.end),
-    spokenText: "End code block.",
+    spokenText: isPt ? "Fim do bloco de código." : "End code block.",
     kind: "code",
     pauseAfterMs: FINAL_PAUSE_MS.code,
     sourceStart: closingLine.start,
@@ -566,8 +671,9 @@ function segmentsForBlock(
   firstId: number,
   options: SpeechPlannerOptions,
 ): SpeechSegment[] {
+  const language = options.language ?? "en";
   if (block.kind === "code") {
-    return codeSegments(input, block, firstId, options.skipCodeBlocks ?? false);
+    return codeSegments(input, block, firstId, options.skipCodeBlocks ?? false, language);
   }
 
   const mapped = mapBlock(block);
@@ -576,7 +682,7 @@ function segmentsForBlock(
   );
 
   return ranges.flatMap(([start, end], index) => {
-    const spokenText = normalizeInlineMarkup(mapped.text.slice(start, end));
+    const spokenText = normalizeInlineMarkup(mapped.text.slice(start, end), language);
     if (!spokenText) return [];
     const sourceStart = mapped.sourcePositions[start];
     const sourceEnd = mapped.sourcePositions[end - 1] + 1;
